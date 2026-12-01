@@ -733,11 +733,13 @@ EndpointBuilder Worker::endpointBuilder(std::shared_ptr<Address> address)
 }
 
 ListenerBuilder Worker::listenerBuilder(uint16_t port,
-                                        ucp_listener_conn_callback_t callback,
-                                        void* callbackArgs)
+                                        ListenerConnectionCallbackUserFunction callback,
+                                        ListenerConnectionCallbackUserData callbackData)
 {
-  return ListenerBuilder(
-    std::static_pointer_cast<Worker>(shared_from_this()), port, callback, callbackArgs);
+  return ListenerBuilder(std::static_pointer_cast<Worker>(shared_from_this()),
+                         port,
+                         std::move(callback),
+                         std::move(callbackData));
 }
 
 void Worker::registerAmAllocator(ucs_memory_type_t memoryType, AmAllocatorType allocator)

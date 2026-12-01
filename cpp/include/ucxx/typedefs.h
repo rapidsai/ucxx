@@ -120,6 +120,29 @@ typedef RequestCallbackUserFunction EndpointCloseCallbackUserFunction;
  */
 typedef RequestCallbackUserData EndpointCloseCallbackUserData;
 
+class Listener;
+
+/**
+ * @brief A user-defined function to execute upon a listener connection request.
+ *
+ * A user-defined function to execute when a `ucxx::Listener` receives a connection
+ * request, which it must either accept, e.g., by creating an endpoint with
+ * `ucxx::Listener::endpointBuilder()`, or reject with `ucxx::Listener::reject()`. It
+ * receives the listener, fully constructed even if the request arrives before the
+ * listener is returned to its creator, do not capture the listener in the function or its
+ * data, the listener keeps them alive until it is destroyed.
+ */
+typedef std::function<void(std::shared_ptr<Listener>, ucp_conn_request_h, std::shared_ptr<void>)>
+  ListenerConnectionCallbackUserFunction;
+
+/**
+ * @brief Data for the user-defined function provided to the listener connection callback.
+ *
+ * Data passed to the user-defined function provided to the listener connection callback,
+ * which the custom user-defined function may act upon.
+ */
+typedef std::shared_ptr<void> ListenerConnectionCallbackUserData;
+
 /**
  * @brief Custom Active Message allocator type.
  *

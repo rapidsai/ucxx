@@ -854,13 +854,15 @@ class Worker : public Component {
    * implicit conversion starts a listener on this worker.
    *
    * @param[in] port port number where to listen at.
-   * @param[in] callback callback to handle each incoming connection.
-   * @param[in] callbackArgs pointer to argument to pass to the callback.
+   * @param[in] callback callback to handle each incoming connection, if `nullptr`
+   *                     connection requests are rejected.
+   * @param[in] callbackData data to pass to the callback.
    * @returns Builder to create the listener.
    */
-  [[nodiscard]] ListenerBuilder listenerBuilder(uint16_t port,
-                                                ucp_listener_conn_callback_t callback,
-                                                void* callbackArgs);
+  [[nodiscard]] ListenerBuilder listenerBuilder(
+    uint16_t port,
+    ListenerConnectionCallbackUserFunction callback = nullptr,
+    ListenerConnectionCallbackUserData callbackData = nullptr);
 
   /**
    * @brief Register allocator for active messages.

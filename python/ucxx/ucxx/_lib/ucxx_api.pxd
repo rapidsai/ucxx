@@ -44,12 +44,6 @@ cdef extern from "ucp/api/ucp.h" nogil:
     ctypedef struct ucp_conn_request:
         pass
 
-    ctypedef void(*ucp_listener_conn_callback_t)(ucp_conn_request_h request, void *arg)
-
-    ctypedef struct ucp_listener_conn_handler_t:
-        ucp_listener_conn_callback_t cb
-        void *arg
-
     ctypedef struct ucp_address_t:
         pass
 
@@ -140,6 +134,11 @@ cdef extern from "<ucxx/python/api.h>" namespace "ucxx::python" nogil:
     ) except +raise_py_error
 
 
+# Requires the GIL, it creates a new reference to `obj`.
+cdef extern from "<ucxx/python/api.h>" namespace "ucxx::python":
+    shared_ptr[void] createPythonObjectReference(object obj) except +raise_py_error
+
+
 cdef extern from "<ucxx/buffer.h>" namespace "ucxx" nogil:
     cdef enum class BufferType:
         Host
@@ -199,8 +198,10 @@ cdef extern from "<ucxx/api.h>" namespace "ucxx" nogil:
         ListenerBuilder(
             shared_ptr[Worker] worker,
             uint16_t port,
-            ucp_listener_conn_callback_t callback,
-            void *callback_args
+            function[
+                void(shared_ptr[Listener], ucp_conn_request_h, shared_ptr[void])
+            ] callback,
+            shared_ptr[void] callback_data
         ) except +raise_py_error
         shared_ptr[Listener] build() except +raise_py_error
 

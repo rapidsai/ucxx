@@ -26,29 +26,25 @@ class ListenerContext {
  private:
   std::shared_ptr<ucxx::Worker> _worker{nullptr};
   std::shared_ptr<ucxx::Endpoint> _endpoint{nullptr};
-  std::shared_ptr<ucxx::Listener> _listener{nullptr};
 
  public:
   explicit ListenerContext(std::shared_ptr<ucxx::Worker> worker) : _worker{worker} {}
 
   ~ListenerContext() { releaseEndpoint(); }
 
-  void setListener(std::shared_ptr<ucxx::Listener> listener) { _listener = listener; }
-
-  std::shared_ptr<ucxx::Listener> getListener() { return _listener; }
-
   std::shared_ptr<ucxx::Endpoint> getEndpoint() { return _endpoint; }
 
   bool isAvailable() const { return _endpoint == nullptr; }
 
-  void createEndpointFromConnRequest(ucp_conn_request_h conn_request)
+  void createEndpointFromConnRequest(std::shared_ptr<ucxx::Listener> listener,
+                                     ucp_conn_request_h conn_request)
   {
     if (!isAvailable()) {
       throw std::runtime_error("Listener context already has an endpoint");
     }
 
     static bool endpoint_error_handling = true;
-    _endpoint                           = _listener->endpointBuilder(conn_request)
+    _endpoint                           = listener->endpointBuilder(conn_request)
                   .endpointErrorHandling(endpoint_error_handling)
                   .build();
   }
@@ -56,12 +52,13 @@ class ListenerContext {
   void releaseEndpoint() { _endpoint.reset(); }
 };
 
-static void listener_cb(ucp_conn_request_h conn_request, void* arg)
+static void listener_cb(std::shared_ptr<ucxx::Listener> listener,
+                        ucp_conn_request_h conn_request,
+                        ListenerContext* listener_ctx)
 {
   char ip_str[INET6_ADDRSTRLEN];
   char port_str[INET6_ADDRSTRLEN];
   ucp_conn_request_attr_t attr{};
-  ListenerContext* listener_ctx = reinterpret_cast<ListenerContext*>(arg);
 
   attr.field_mask = UCP_CONN_REQUEST_ATTR_FIELD_CLIENT_ADDR;
   ucxx::utils::ucsErrorThrow(ucp_conn_request_query(conn_request, &attr));
@@ -70,15 +67,14 @@ static void listener_cb(ucp_conn_request_h conn_request, void* arg)
             << port_str << std::endl;
 
   if (listener_ctx->isAvailable()) {
-    listener_ctx->createEndpointFromConnRequest(conn_request);
+    listener_ctx->createEndpointFromConnRequest(listener, conn_request);
   } else {
     // The server is already handling a connection request from a client,
     // reject this new one
     std::cout << "Rejecting a connection request from " << ip_str << ":" << port_str << "."
               << std::endl
               << "Only one client at a time is supported." << std::endl;
-    ucxx::utils::ucsErrorThrow(
-      ucp_listener_reject(listener_ctx->getListener()->getHandle(), conn_request));
+    listener->reject(conn_request);
   }
 }
 
@@ -284,9 +280,17 @@ int main(int argc, char** argv)
   auto context      = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
   auto worker       = context->workerBuilder().build();
   auto listener_ctx = std::make_unique<ListenerContext>(worker);
-  auto listener =
-    worker->listenerBuilder(args.listener_port, listener_cb, listener_ctx.get()).build();
-  listener_ctx->setListener(listener);
+  // `listener_ctx` outlives the listener, capture a non-owning pointer. The callback
+  // receives the listener, it may be called before `build()` returns.
+  auto listener = worker
+                    ->listenerBuilder(args.listener_port,
+                                      [listener_ctx = listener_ctx.get()](
+                                        std::shared_ptr<ucxx::Listener> listener,
+                                        ucp_conn_request_h conn_request,
+                                        ucxx::ListenerConnectionCallbackUserData) {
+                                        listener_cb(listener, conn_request, listener_ctx);
+                                      })
+                    .build();
   auto endpoint =
     worker->endpointBuilder("127.0.0.1", args.listener_port).endpointErrorHandling().build();
 

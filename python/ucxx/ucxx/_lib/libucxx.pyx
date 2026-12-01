@@ -11,7 +11,7 @@ import weakref
 from typing import Optional
 
 from cpython.buffer cimport PyBuffer_FillInfo
-from cpython.ref cimport Py_INCREF, PyObject
+from cpython.ref cimport PyObject
 from cython.operator cimport dereference as deref
 from libc.stdint cimport uint8_t, uintptr_t
 from libc.stdlib cimport free
@@ -1226,6 +1226,42 @@ cdef class UCXBufferRequests:
             await self.wait_yield()
 
 
+cdef UCXEndpoint _create_endpoint_from_conn_request(
+    shared_ptr[Listener] ucxx_listener,
+    bint enable_python_future,
+    ucp_conn_request_h conn_request,
+    bint endpoint_error_handling,
+):
+    """Create an endpoint from a connection request delivered to `ucxx_listener`."""
+    cdef UCXEndpoint endpoint = UCXEndpoint.__new__(UCXEndpoint)
+    cdef shared_ptr[Context] ucxx_context
+    cdef shared_ptr[Worker] ucxx_worker
+    cdef unique_ptr[EndpointBuilder] builder
+
+    if ucxx_listener.get() == nullptr:
+        raise ValueError("The listener is not initialized")
+
+    endpoint._enable_python_future = enable_python_future
+
+    with nogil:
+        ucxx_worker = dynamic_pointer_cast[Worker, Component](
+            ucxx_listener.get().getParent()
+        )
+        ucxx_context = dynamic_pointer_cast[Context, Component](
+            ucxx_worker.get().getParent()
+        )
+
+        endpoint._context_feature_flags = ucxx_context.get().getFeatureFlags()
+        endpoint._cuda_support = ucxx_context.get().hasCudaSupport()
+        builder = make_unique[EndpointBuilder](
+            ucxx_listener.get().endpointBuilder(conn_request)
+        )
+        builder.get().endpointErrorHandling(endpoint_error_handling)
+        endpoint._endpoint = builder.get().build()
+
+    return endpoint
+
+
 cdef void _endpoint_close_callback(ucs_status_t status, shared_ptr[void] args) with gil:
     """Callback function called when UCXEndpoint closes or errors"""
     cdef shared_ptr[uintptr_t] cb_data_ptr = static_pointer_cast[uintptr_t, void](args)
@@ -1287,32 +1323,12 @@ cdef class UCXEndpoint():
             uintptr_t conn_request,
             bint endpoint_error_handling
     ) -> UCXEndpoint:
-        cdef UCXEndpoint endpoint = UCXEndpoint.__new__(UCXEndpoint)
-        cdef shared_ptr[Context] ucxx_context
-        cdef shared_ptr[Worker] ucxx_worker
-        cdef unique_ptr[EndpointBuilder] builder
-
-        endpoint._enable_python_future = listener.enable_python_future
-
-        with nogil:
-            ucxx_worker = dynamic_pointer_cast[Worker, Component](
-                listener._listener.get().getParent()
-            )
-            ucxx_context = dynamic_pointer_cast[Context, Component](
-                ucxx_worker.get().getParent()
-            )
-
-            endpoint._context_feature_flags = ucxx_context.get().getFeatureFlags()
-            endpoint._cuda_support = ucxx_context.get().hasCudaSupport()
-            builder = make_unique[EndpointBuilder](
-                listener._listener.get().endpointBuilder(
-                    <ucp_conn_request_h>conn_request
-                )
-            )
-            builder.get().endpointErrorHandling(endpoint_error_handling)
-            endpoint._endpoint = builder.get().build()
-
-        return endpoint
+        return _create_endpoint_from_conn_request(
+            listener._listener,
+            listener.enable_python_future,
+            <ucp_conn_request_h>conn_request,
+            endpoint_error_handling,
+        )
 
     @classmethod
     def create_from_worker_address(
@@ -1715,30 +1731,51 @@ cdef class UCXEndpoint():
                 )
 
 
-cdef void _listener_callback(ucp_conn_request_h conn_request, void *args) with gil:
-    """Callback function used by UCXListener"""
-    cdef dict cb_data = <dict> args
-    cdef Listener* ucxx_listener
+cdef class _UCXListenerCallbackData:
+    """Data owned by the C++ listener and passed to `_listener_callback`.
+
+    References the `UCXListener` only weakly: the garbage collector cannot see references
+    held by C++, a strong reference here could create an uncollectable cycle, e.g.,
+    `UCXListener` -> C++ listener -> this object -> user callback -> `UCXListener`.
+    """
+    cdef object listener_ref
+
+
+cdef void _listener_callback(
+    shared_ptr[Listener] ucxx_listener,
+    ucp_conn_request_h conn_request,
+    shared_ptr[void] args,
+) with gil:
+    """Callback function used by UCXListener, may be called before `create()` returns"""
+    cdef _UCXListenerCallbackData callback_data = (
+        <_UCXListenerCallbackData><PyObject*>args.get()
+    )
+    cdef UCXListener listener
 
     try:
-        if 'listener' in cb_data:
-            listener = cb_data['listener']()
-            if listener is None:
-                # `UCXListener.__dealloc__` is running concurrently, waiting for the
-                # progress thread to destroy the UCP listener after this returns. The
-                # C++ listener is kept alive by `UCXListener` until then, reject the
-                # request so that the client is notified.
-                logger.debug("Listener is being destroyed, rejecting connection request")
-                ucxx_listener = <Listener*><uintptr_t>cb_data['ucxx_listener']
-                with nogil:
-                    ucxx_listener.reject(conn_request)
-                return
-            conn_request_arg = listener.create_endpoint_from_conn_request(
-                int(<uintptr_t>conn_request), True
+        listener_obj = callback_data.listener_ref()
+        cb_data = None if listener_obj is None else (<UCXListener>listener_obj)._cb_data
+        if cb_data is None:
+            # `UCXListener` is being destroyed or was closed from within this callback.
+            listener_obj = None
+            logger.debug("Listener is being closed, rejecting connection request")
+            with nogil:
+                ucxx_listener.get().reject(conn_request)
+            return
+
+        listener = <UCXListener>listener_obj
+        listener_obj = None
+        if listener._listener.get() == nullptr:
+            # Delivered before `create()` returned.
+            listener._listener = ucxx_listener
+
+        if cb_data["deliver_endpoint"]:
+            conn_request_arg = _create_endpoint_from_conn_request(
+                ucxx_listener, listener._enable_python_future, conn_request, True
             )
-            listener = None
         else:
             conn_request_arg = int(<uintptr_t>conn_request)
+        listener = None
 
         cb_data['cb_func'](
             conn_request_arg,
@@ -1756,9 +1793,11 @@ cdef class UCXListener():
     def __dealloc__(self) -> None:
         # Endpoints created from connection requests hold a reference to the C++
         # listener, so resetting `_listener` alone does not destroy the UCP listener.
-        # Close it explicitly so that `_listener_callback` cannot be called with
-        # `_cb_data` after it is released. The GIL must be released, the progress
-        # thread may need it to complete an ongoing `_listener_callback`.
+        # Close it explicitly to stop accepting connections. The GIL must be released,
+        # the progress thread may need it to complete an ongoing `_listener_callback`,
+        # and destroying the C++ listener releases the callback data, whose deleter
+        # acquires the GIL. If it cannot be closed, later connection requests are
+        # rejected, by `_listener_callback` once this object is gone.
         cdef bint closed = True
 
         # `_listener` is not set if `create()` failed to build the listener.
@@ -1766,34 +1805,32 @@ cdef class UCXListener():
             if self._listener != nullptr:
                 self._listener.get().close()
                 closed = self._listener.get().isClosed()
-                if not closed:
-                    # The UCP listener could not be destroyed (see the error logged by
-                    # `ucxx::Listener::close()`) and may still call its connection
-                    # handler with the C++ listener as argument, deliberately leak a
-                    # reference to keep the C++ listener alive.
-                    new shared_ptr[Listener](self._listener)
             self._listener.reset()
 
         if not closed:
-            # A listener callback that is executing may still access `_cb_data`, leak
-            # it instead of risking a use-after-free.
-            Py_INCREF(self._cb_data)
             logger.error(
-                "UCXListener could not be closed, leaking it and its callback data to "
-                "prevent a use-after-free"
+                "UCXListener could not be closed, connection requests delivered "
+                "afterwards are rejected"
             )
 
     def close(self) -> None:
         """Stop listening for new connections.
 
         Destroy the underlying UCP listener, after this returns the listener callback
-        is not called anymore. Endpoints previously created from this listener are
-        not affected. Calling this method more than once is a no-op. If the UCP
-        listener could not be destroyed an error is logged and `closed` remains
-        `False`.
+        is not called anymore and its callback function and arguments are released.
+        Endpoints previously created from this listener are not affected. Calling this
+        method more than once is a no-op. If the UCP listener could not be destroyed an
+        error is logged and `closed` remains `False`.
         """
+        cdef bint closed
+
         with nogil:
             self._listener.get().close()
+            closed = self._listener.get().isClosed()
+
+        if closed:
+            # A callback calling this holds its own reference to `_cb_data`.
+            self._cb_data = None
 
     @property
     def closed(self) -> bool:
@@ -1814,37 +1851,57 @@ cdef class UCXListener():
             dict cb_kwargs=None,
             bint deliver_endpoint=False,
     ) -> UCXListener:
+        """Create a listener on `worker`, listening on `port`.
+
+        `cb_func(conn_request, *cb_args, **cb_kwargs)` is called for each connection
+        request, `conn_request` being a `UCXEndpoint` if `deliver_endpoint` is `True`,
+        or the connection request handle as an `int` otherwise, to be accepted with
+        `UCXListener.create_endpoint_from_conn_request()`. With a progress thread the
+        callback may be called before this method returns: the `UCXListener` is usable
+        from the callback, but the caller has not received it yet.
+        """
         if cb_args is None:
             cb_args = ()
         if cb_kwargs is None:
             cb_kwargs = {}
 
         cdef UCXListener listener = UCXListener.__new__(UCXListener)
-        cdef ucp_listener_conn_callback_t listener_cb = (
-            <ucp_listener_conn_callback_t>_listener_callback
+        cdef _UCXListenerCallbackData callback_data = (
+            _UCXListenerCallbackData.__new__(_UCXListenerCallbackData)
         )
+        cdef shared_ptr[void] callback_data_ptr
+        cdef function[
+            void(shared_ptr[Listener], ucp_conn_request_h, shared_ptr[void])
+        ]* func_callback
         cdef unique_ptr[ListenerBuilder] builder
-        cdef dict cb_data = {
+        cdef shared_ptr[Listener] ucxx_listener
+
+        listener._cb_data = {
             "cb_func": cb_func,
             "cb_args": cb_args,
             "cb_kwargs": cb_kwargs,
+            "deliver_endpoint": deliver_endpoint,
         }
-        if deliver_endpoint is True:
-            cb_data["listener"] = weakref.ref(listener)
-
-        listener._cb_data = cb_data
         listener._enable_python_future = worker.enable_python_future
 
-        with nogil:
-            builder = make_unique[ListenerBuilder](
-                worker._worker, port, listener_cb, <void*>listener._cb_data
-            )
-            listener._listener = builder.get().build()
+        callback_data.listener_ref = weakref.ref(listener)
+        # Owned by the C++ listener, released when it is destroyed.
+        callback_data_ptr = createPythonObjectReference(callback_data)
 
-        if deliver_endpoint is True:
-            # Raw pointer used to reject connection requests if the callback runs while
-            # `UCXListener.__dealloc__` waits for the listener to close.
-            cb_data["ucxx_listener"] = <uintptr_t>listener._listener.get()
+        func_callback = new function[
+            void(shared_ptr[Listener], ucp_conn_request_h, shared_ptr[void])
+        ](_listener_callback)
+        try:
+            with nogil:
+                builder = make_unique[ListenerBuilder](
+                    worker._worker, port, deref(func_callback), move(callback_data_ptr)
+                )
+                ucxx_listener = builder.get().build()
+        finally:
+            del func_callback
+
+        # With the GIL held, `_listener_callback` may have assigned it already.
+        listener._listener = ucxx_listener
 
         return listener
 

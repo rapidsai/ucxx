@@ -11,6 +11,8 @@
 
 #include <ucp/api/ucp.h>
 
+#include <ucxx/typedefs.h>
+
 namespace ucxx {
 
 class Listener;
@@ -30,13 +32,14 @@ class ListenerBuilder final {
    *
    * @param[in] worker worker from which to create the listener.
    * @param[in] port port which the listener should bind to.
-   * @param[in] callback callback to execute on incoming connections.
-   * @param[in] callbackArgs argument to pass to the callback.
+   * @param[in] callback callback to execute on incoming connections, if `nullptr`
+   *                     connection requests are rejected.
+   * @param[in] callbackData data to pass to the callback.
    */
   ListenerBuilder(std::shared_ptr<Worker> worker,
                   uint16_t port,
-                  ucp_listener_conn_callback_t callback,
-                  void* callbackArgs);
+                  ListenerConnectionCallbackUserFunction callback = nullptr,
+                  ListenerConnectionCallbackUserData callbackData = nullptr);
 
   /** @brief `ListenerBuilder` destructor. */
   ~ListenerBuilder();

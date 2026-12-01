@@ -14,11 +14,17 @@
 #include <ucxx/component.h>
 #include <ucxx/endpoint_builder.h>
 #include <ucxx/listener_builder.h>
+#include <ucxx/typedefs.h>
 #include <ucxx/worker.h>
 
 namespace ucxx {
 
 class Listener;
+
+namespace detail {
+struct ListenerInternalOptions;
+}  // namespace detail
+
 /**
  * @brief Component encapsulating a UCP listener.
  *
@@ -27,14 +33,11 @@ class Listener;
  */
 class Listener : public Component {
  private:
-  ucp_listener_h _handle{nullptr};                  ///< The UCP listener handle
-  std::mutex _handleMutex{};                        ///< Protects `_handle`, `_destroying`
-  std::atomic<bool> _closing{false};                ///< Whether `close()` was called
-  bool _destroying{false};                          ///< Whether `_handle` is being destroyed
-  ucp_listener_conn_callback_t _callback{nullptr};  ///< User-defined connection callback
-  void* _callbackArgs{nullptr};                     ///< Argument to `_callback`
-  std::string _ip{};  ///< The IP address to which the listener is bound to
-  uint16_t _port{0};  ///< The port to which the listener is bound to
+  struct CallbackContext;  ///< State passed to UCP, defined and documented in `listener.cpp`
+  std::unique_ptr<CallbackContext> _callbackContext{nullptr};  ///< Owned unless leaked
+  uint64_t _closeTimeout{0};  ///< Time in nanoseconds `close()` waits for the progress thread
+  std::string _ip{};          ///< The IP address to which the listener is bound to
+  uint16_t _port{0};          ///< The port to which the listener is bound to
 
   /**
    * @brief Private constructor of `ucxx::Listener`.
@@ -54,23 +57,27 @@ class Listener : public Component {
    *                          (wildcard).
    * @param[in] port          the port which the listener should be bound to.
    * @param[in] callback      user-defined callback to be executed on incoming client
-   *                          connections.
-   * @param[in] callbackArgs  argument to be passed to the callback.
+   *                          connections, may be `nullptr` to reject them.
+   * @param[in] callbackData  data to be passed to the callback.
+   * @param[in] options       internal options, e.g., the time in nanoseconds `close()`
+   *                          waits for the progress thread to destroy the UCP listener.
    */
   Listener(std::shared_ptr<Worker> worker,
            std::string host,
            uint16_t port,
-           ucp_listener_conn_callback_t callback,
-           void* callbackArgs);
+           ListenerConnectionCallbackUserFunction callback,
+           ListenerConnectionCallbackUserData callbackData,
+           const detail::ListenerInternalOptions& options);
 
   /**
    * @brief Connection handler registered with UCP.
    *
-   * Reject connection requests once `close()` was called, without calling the
-   * user-defined callback, otherwise call the user-defined callback.
+   * Wait for construction to complete, then call the user-defined callback with the
+   * listener, or reject the connection request if construction failed, the listener is
+   * closing or being destroyed, or no callback is set.
    *
    * @param[in] connRequest handle to the connection request.
-   * @param[in] arg         pointer to the `ucxx::Listener` object.
+   * @param[in] arg         pointer to the `CallbackContext` of the `ucxx::Listener`.
    */
   static void connCallback(ucp_conn_request_h connRequest, void* arg);
 
@@ -78,6 +85,12 @@ class Listener : public Component {
    * @brief Destroy the underlying `ucp_listener_h`, if not yet destroyed.
    */
   void destroyHandle();
+
+  /**
+   * @brief Close the listener, leaking `_callbackContext` if the UCP listener could not be
+   * destroyed.
+   */
+  void closeOrLeak();
 
  public:
   Listener()                           = delete;
@@ -108,12 +121,12 @@ class Listener : public Component {
    * Stop accepting new connections by destroying the underlying UCP listener. Once this
    * method returns, the listener callback is not called anymore, including for
    * connection requests that were already received but not yet delivered, and it is
-   * thus safe to release any resources referenced by the callback argument. Endpoints
-   * previously created from this listener remain valid and may continue to keep this
-   * object alive. Connection requests that are delivered after `close()` was called are
-   * rejected without calling the listener callback, a listener callback that was already
-   * executing may still use the listener, e.g., to create an endpoint from its
-   * connection request.
+   * thus safe to release any resources referenced by the callback data. The callback and
+   * its data are released when the listener is destroyed. Endpoints previously created
+   * from this listener remain valid and may continue to keep this object alive.
+   * Connection requests that are delivered after `close()` was called are rejected without
+   * calling the listener callback, a listener callback that was already executing may
+   * still use the listener, e.g., to create an endpoint from its connection request.
    *
    * This method is idempotent and is called by the destructor.
    *
@@ -140,9 +153,12 @@ class Listener : public Component {
    * this method.
    *
    * If the progress thread does not destroy the UCP listener within 10 seconds an error
-   * is logged and `isClosed()` remains `false`, in that case the callback argument must
-   * not be released. Connection requests delivered afterwards are still rejected, and
-   * the destructor retries destroying the UCP listener.
+   * is logged and `isClosed()` remains `false`. Connection requests delivered afterwards
+   * are still rejected, and the destructor retries destroying the UCP listener. If that
+   * times out as well, the destructor logs an error and leaks the UCP listener together
+   * with a small internal state, including the callback and its data, so that connection
+   * requests delivered afterwards are still rejected instead of accessing the destroyed
+   * object.
    *
    * @code{.cpp}
    * // listener is `std::shared_ptr<ucxx::Listener>`

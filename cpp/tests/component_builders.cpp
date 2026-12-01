@@ -19,7 +19,11 @@
 
 namespace {
 
-static void listenerCallback(ucp_conn_request_h, void*) {}
+static void listenerCallback(std::shared_ptr<ucxx::Listener>,
+                             ucp_conn_request_h,
+                             std::shared_ptr<void>)
+{
+}
 
 static std::vector<std::string> TlsConfig{"^tcp", "^tcp,sm", "tcp", "tcp,sm", "all"};
 
@@ -486,6 +490,17 @@ TEST_F(ComponentBuilderTest, ListenerBuilder)
   ASSERT_TRUE(listener != nullptr);
   ASSERT_TRUE(listener->getHandle() != nullptr);
   ASSERT_GT(listener->getPort(), 0u);
+}
+
+TEST_F(ComponentBuilderTest, ListenerBuilderWithoutCallback)
+{
+  auto listener = ucxx::ListenerBuilder(_worker, 0).build();
+  ASSERT_TRUE(listener != nullptr);
+  ASSERT_TRUE(listener->getHandle() != nullptr);
+
+  auto workerListener = _worker->listenerBuilder(0).build();
+  ASSERT_TRUE(workerListener != nullptr);
+  ASSERT_TRUE(workerListener->getHandle() != nullptr);
 }
 
 TEST_F(ComponentBuilderTest, ListenerBuilderHost)
