@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -263,7 +264,21 @@ void Listener::connCallback(ucp_conn_request_h connRequest, void* arg)
   }
 
   // `listener` may be the last reference, `callbackContext` must not be used afterwards.
-  callback(std::move(listener), connRequest, std::move(callbackData));
+  // Exceptions must not propagate into UCP. The request is not rejected: the callback may
+  // have accepted or rejected it already, and UCP owns it once creating an endpoint from
+  // it was attempted, even if that failed.
+  const void* owner = callbackContext->owner;
+  try {
+    callback(std::move(listener), connRequest, std::move(callbackData));
+  } catch (const std::exception& e) {
+    ucxx_error("ucxx::Listener %p connection callback threw for connection request %p: %s",
+               owner,
+               connRequest,
+               e.what());
+  } catch (...) {
+    ucxx_error(
+      "ucxx::Listener %p connection callback threw for connection request %p", owner, connRequest);
+  }
 }
 
 void Listener::destroyHandle()

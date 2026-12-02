@@ -149,6 +149,9 @@ class Listener;
  * listener is returned to its creator, do not capture the listener in the function or its
  * data. The listener keeps them alive until `ucxx::Listener::close()` destroyed the UCP
  * listener, including endpoints created from it that the data owns.
+ *
+ * The function must not throw. An exception escaping it is caught and logged, and the
+ * connection request is left as is, since it may have been accepted or rejected already.
  */
 typedef std::function<void(std::shared_ptr<Listener>, ucp_conn_request_h, std::shared_ptr<void>)>
   ListenerConnectionCallbackUserFunction;

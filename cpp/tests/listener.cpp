@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -688,6 +689,7 @@ enum class ListenerCloseAction {
   Accept,
   AcceptAndClose,
   Reject,
+  RejectAndThrow,
 };
 
 struct ListenerCloseContainer {
@@ -705,7 +707,8 @@ static void listenerCloseCallback(std::shared_ptr<ucxx::Listener> listener,
                                   ucp_conn_request_h connRequest,
                                   std::shared_ptr<void> arg)
 {
-  auto container = reinterpret_cast<ListenerCloseContainer*>(arg.get());
+  auto container      = reinterpret_cast<ListenerCloseContainer*>(arg.get());
+  bool throwException = false;
   if (container->onCallbackEnter) {
     container->onCallbackEnter();
   }
@@ -716,8 +719,10 @@ static void listenerCloseCallback(std::shared_ptr<ucxx::Listener> listener,
       container->errors.push_back("callback called after the listener was released");
     } else if (listener != container->listener) {
       container->errors.push_back("callback called with a different listener");
-    } else if (container->action == ListenerCloseAction::Reject) {
+    } else if (container->action == ListenerCloseAction::Reject ||
+               container->action == ListenerCloseAction::RejectAndThrow) {
       listener->reject(connRequest);
+      throwException = container->action == ListenerCloseAction::RejectAndThrow;
     } else {
       try {
         container->endpoints.push_back(
@@ -731,6 +736,9 @@ static void listenerCloseCallback(std::shared_ptr<ucxx::Listener> listener,
     }
   }
   container->cv.notify_all();
+  if (throwException) {
+    throw std::runtime_error("listener callback exception");
+  }
 }
 
 class ListenerCloseTest : public ::testing::Test,
@@ -1254,6 +1262,30 @@ TEST_P(ListenerCloseTest, ConnectionRequestDuringConstruction)
   }
 
   listener->close();
+}
+
+TEST_P(ListenerCloseTest, CallbackException)
+{
+  _container.action = ListenerCloseAction::RejectAndThrow;
+  auto listener     = buildListener();
+
+  // The exception does not propagate into UCP and the request rejected before is not
+  // touched.
+  auto client = connect(listener->getPort());
+  ASSERT_TRUE(waitForCallbacks(1));
+  ASSERT_TRUE(waitForRejectionOrCallback(client, 1));
+  ASSERT_FALSE(client->isAlive());
+  EXPECT_THROW(client->raiseOnError(), ucxx::RejectedError);
+
+  // Later connection requests are still delivered.
+  {
+    std::lock_guard<std::mutex> lock(_container.mutex);
+    _container.action = ListenerCloseAction::Accept;
+  }
+  connect(listener->getPort());
+  ASSERT_TRUE(waitForCallbacks(2));
+  ASSERT_EQ(serverEndpointCount(), 1u);
+  ASSERT_EQ(callbackErrors(), std::vector<std::string>{});
 }
 
 TEST_P(ListenerCloseTest, NullCallback)
