@@ -1788,13 +1788,12 @@ cdef void _listener_callback(
             )
         else:
             conn_request_arg = int(<uintptr_t>conn_request)
+        cb_args = (conn_request_arg,) + cb_data['cb_args']
+        if cb_data["deliver_listener"]:
+            cb_args = (listener,) + cb_args
         listener = None
 
-        cb_data['cb_func'](
-            conn_request_arg,
-            *cb_data['cb_args'],
-            **cb_data['cb_kwargs']
-        )
+        cb_data['cb_func'](*cb_args, **cb_data['cb_kwargs'])
     except Exception as e:
         logger.error(f"{type(e)} when calling listener callback: {e}")
 
@@ -1863,6 +1862,7 @@ cdef class UCXListener():
             tuple cb_args=None,
             dict cb_kwargs=None,
             bint deliver_endpoint=False,
+            bint deliver_listener=False,
     ) -> UCXListener:
         """Create a listener on `worker`, listening on `port`.
 
@@ -1870,8 +1870,9 @@ cdef class UCXListener():
         request, `conn_request` being a `UCXEndpoint` if `deliver_endpoint` is `True`,
         or the connection request handle as an `int` otherwise, to be accepted with
         `UCXListener.create_endpoint_from_conn_request()`. With a progress thread the
-        callback may be called before this method returns: the `UCXListener` is usable
-        from the callback, but the caller has not received it yet.
+        callback may be called before this method returns, set `deliver_listener` to
+        `True` to receive the `UCXListener` as the first argument instead,
+        `cb_func(listener, conn_request, *cb_args, **cb_kwargs)`.
         """
         if cb_args is None:
             cb_args = ()
@@ -1894,6 +1895,7 @@ cdef class UCXListener():
             "cb_args": cb_args,
             "cb_kwargs": cb_kwargs,
             "deliver_endpoint": deliver_endpoint,
+            "deliver_listener": deliver_listener,
         }
         listener._enable_python_future = worker.enable_python_future
 

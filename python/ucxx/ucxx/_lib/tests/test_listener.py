@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
+import threading
 import weakref
 
 import pytest
@@ -95,3 +96,58 @@ def test_listener_callback_data_released(explicit_close):
 
     del client
     server_endpoints.clear()
+
+
+@pytest.mark.parametrize("progress_thread", [False, True])
+@pytest.mark.parametrize("deliver_endpoint", [True, False])
+def test_listener_deliver_listener(deliver_endpoint, progress_thread):
+    """With `deliver_listener` the callback receives the listener first."""
+    ctx = ucx_api.UCXContext(
+        feature_flags=(ucx_api.Feature.TAG, ucx_api.Feature.WAKEUP)
+    )
+    worker = ucx_api.UCXWorker(ctx)
+    if progress_thread:
+        worker.start_progress_thread()
+    accepted = threading.Event()
+    result = {}
+
+    def _listener_handler(listener, conn_request, cb_arg, *, cb_kwarg):
+        if deliver_endpoint:
+            server_endpoint = conn_request
+        else:
+            server_endpoint = listener.create_endpoint_from_conn_request(
+                conn_request, True
+            )
+        result["listener"] = listener
+        result["server_endpoint"] = server_endpoint
+        result["args"] = (cb_arg, cb_kwarg)
+        accepted.set()
+
+    listener = ucx_api.UCXListener.create(
+        worker=worker,
+        port=0,
+        cb_func=_listener_handler,
+        cb_args=("arg",),
+        cb_kwargs={"cb_kwarg": "kwarg"},
+        deliver_endpoint=deliver_endpoint,
+        deliver_listener=True,
+    )
+
+    client = ucx_api.UCXEndpoint.create(
+        worker, "127.0.0.1", listener.port, endpoint_error_handling=True
+    )
+    if progress_thread:
+        assert accepted.wait(timeout=10)
+    else:
+        while not accepted.is_set():
+            worker.progress()
+
+    assert result["listener"] is listener
+    assert isinstance(result["server_endpoint"], ucx_api.UCXEndpoint)
+    assert result["args"] == ("arg", "kwarg")
+
+    listener.close()
+    del client
+    result.clear()
+    if progress_thread:
+        worker.stop_progress_thread()
