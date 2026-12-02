@@ -305,7 +305,7 @@ cdef extern from "<ucxx/api.h>" namespace "ucxx" nogil:
         ) except +raise_py_error
         shared_ptr[TagProbeInfo] tagProbe(const Tag, const TagMask, bint remove) const
         void setProgressThreadStartCallback(
-            function[void(void*)] callback, void* callbackArg
+            function[void(shared_ptr[void])] callback, shared_ptr[void] callbackData
         )
         void stopRequestNotifierThread() except +raise_py_error
         RequestNotifierWaitState waitRequestNotifier(

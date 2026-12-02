@@ -44,9 +44,9 @@ struct ProgressThreadStartBarrier {
   bool released{false};
 };
 
-void waitForProgressThreadRelease(void* arg)
+void waitForProgressThreadRelease(std::shared_ptr<void> data)
 {
-  auto& barrier = *static_cast<ProgressThreadStartBarrier*>(arg);
+  auto& barrier = *std::static_pointer_cast<ProgressThreadStartBarrier>(data);
   std::unique_lock<std::mutex> lock(barrier.mutex);
   barrier.started = true;
   barrier.condition.notify_one();
@@ -57,7 +57,9 @@ class PausedProgressThread {
  public:
   explicit PausedProgressThread(std::shared_ptr<ucxx::Worker> worker) : _worker(worker)
   {
-    _worker->setProgressThreadStartCallback(waitForProgressThreadRelease, &_barrier);
+    // Non-owning, `_barrier` outlives the progress thread.
+    _worker->setProgressThreadStartCallback(
+      waitForProgressThreadRelease, std::shared_ptr<void>(std::shared_ptr<void>{}, &_barrier));
     _worker->startProgressThread(true);
 
     std::unique_lock<std::mutex> lock(_barrier.mutex);
@@ -239,7 +241,7 @@ TEST(WorkerProgressThreadTest, StopDuringStartCallbackAfterPostCallbackTimeout)
       }
     },
     []() {},
-    [&](void*) {
+    [&](std::shared_ptr<void>) {
       std::unique_lock<std::mutex> lock(m);
       startCallbackEntered = true;
       cv.notify_all();

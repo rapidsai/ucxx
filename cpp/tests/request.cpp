@@ -50,9 +50,9 @@ struct ProgressThreadStartBarrier {
   bool released{false};
 };
 
-void waitForProgressThreadRelease(void* arg)
+void waitForProgressThreadRelease(std::shared_ptr<void> data)
 {
-  auto& barrier = *static_cast<ProgressThreadStartBarrier*>(arg);
+  auto& barrier = *std::static_pointer_cast<ProgressThreadStartBarrier>(data);
   std::unique_lock<std::mutex> lock(barrier.mutex);
   barrier.started = true;
   barrier.condition.notify_one();
@@ -297,7 +297,9 @@ TEST(RequestCancellationTest, CancelBeforeDelayedSubmission)
   auto ep      = worker->endpointBuilder(worker->addressBuilder().build()).build();
 
   ProgressThreadStartBarrier barrier{};
-  worker->setProgressThreadStartCallback(waitForProgressThreadRelease, &barrier);
+  // Non-owning, `barrier` outlives the progress thread.
+  worker->setProgressThreadStartCallback(waitForProgressThreadRelease,
+                                         std::shared_ptr<void>(std::shared_ptr<void>{}, &barrier));
   worker->startProgressThread(true);
 
   {

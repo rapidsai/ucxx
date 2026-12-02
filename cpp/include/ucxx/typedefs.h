@@ -120,6 +120,23 @@ typedef RequestCallbackUserFunction EndpointCloseCallbackUserFunction;
  */
 typedef RequestCallbackUserData EndpointCloseCallbackUserData;
 
+/**
+ * @brief A user-defined function to execute at the start of the progress thread.
+ *
+ * A user-defined function to execute at the start of the progress thread, used for example
+ * to ensure resources are properly set for the thread, such as a CUDA context.
+ */
+typedef std::function<void(std::shared_ptr<void>)> ProgressThreadStartCallbackUserFunction;
+
+/**
+ * @brief Data for the user-defined function provided to the progress thread start callback.
+ *
+ * Data passed to the user-defined function provided to the callback executed when the
+ * progress thread starts, which the custom user-defined function may act upon. The worker
+ * keeps it alive until it is replaced or the worker is destroyed.
+ */
+typedef std::shared_ptr<void> ProgressThreadStartCallbackUserData;
+
 class Listener;
 
 /**

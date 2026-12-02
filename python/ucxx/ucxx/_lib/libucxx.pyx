@@ -617,9 +617,9 @@ cdef class UCXAddress():
         return hash(self.tobytes())
 
 
-cdef void _generic_callback(void *args) with gil:
-    """Callback function called when UCXEndpoint closes or errors"""
-    cdef dict cb_data = <dict> args
+cdef void _progress_thread_start_callback(shared_ptr[void] args) with gil:
+    """Callback function called at the start of the UCXWorker progress thread"""
+    cdef dict cb_data = <dict><PyObject*>args.get()
 
     try:
         cb_data['cb_func'](
@@ -627,7 +627,7 @@ cdef void _generic_callback(void *args) with gil:
             **cb_data['cb_kwargs']
         )
     except Exception as e:
-        pass
+        logger.error(f"{type(e)} when calling progress thread start callback: {e}")
 
 
 cdef class UCXWorker():
@@ -840,25 +840,38 @@ cdef class UCXWorker():
     def set_progress_thread_start_callback(
             self, cb_func, tuple cb_args=None, dict cb_kwargs=None
     ) -> None:
+        """Call `cb_func(*cb_args, **cb_kwargs)` at the start of progress threads.
+
+        Applies to progress threads started afterwards. The worker keeps `cb_func` and
+        its arguments alive until replaced or the worker is destroyed, they must not
+        reference the worker, which would prevent it from being garbage collected.
+        """
         if cb_args is None:
             cb_args = ()
         if cb_kwargs is None:
             cb_kwargs = {}
 
-        self._progress_thread_start_cb_data = {
+        cdef dict cb_data = {
             "cb_func": cb_func,
             "cb_args": cb_args,
             "cb_kwargs": cb_kwargs,
         }
+        # Owned by the C++ worker, which may start the progress thread after this
+        # object is destroyed. Its deleter acquires the GIL, it may run on the progress
+        # thread right after the callback, which acquires the GIL too, or when the C++
+        # worker replaces or destroys it, which these bindings do without the GIL.
+        cdef shared_ptr[void] cb_data_ptr = createPythonObjectReference(cb_data)
 
-        cdef function[void(void*)]* func_generic_callback = (
-            new function[void(void*)](_generic_callback)
+        cdef function[void(shared_ptr[void])]* func_callback = (
+            new function[void(shared_ptr[void])](_progress_thread_start_callback)
         )
-        with nogil:
-            self._worker.get().setProgressThreadStartCallback(
-                deref(func_generic_callback), <void*>self._progress_thread_start_cb_data
-            )
-        del func_generic_callback
+        try:
+            with nogil:
+                self._worker.get().setProgressThreadStartCallback(
+                    deref(func_callback), move(cb_data_ptr)
+                )
+        finally:
+            del func_callback
 
     def stop_request_notifier_thread(self) -> None:
         with nogil:

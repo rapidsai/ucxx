@@ -500,10 +500,11 @@ void Worker::runRequestNotifier() { THROW_FUTURE_NOT_IMPLEMENTED(); }
 
 void Worker::stopRequestNotifierThread() { THROW_FUTURE_NOT_IMPLEMENTED(); }
 
-void Worker::setProgressThreadStartCallback(std::function<void(void*)> callback, void* callbackArg)
+void Worker::setProgressThreadStartCallback(ProgressThreadStartCallbackUserFunction callback,
+                                            ProgressThreadStartCallbackUserData callbackData)
 {
-  _progressThreadStartCallback    = callback;
-  _progressThreadStartCallbackArg = callbackArg;
+  _progressThreadStartCallback     = std::move(callback);
+  _progressThreadStartCallbackData = std::move(callbackData);
 }
 
 void Worker::startProgressThread(const bool pollingMode, const int epollTimeout)
@@ -541,7 +542,7 @@ void Worker::startProgressThread(const bool pollingMode, const int epollTimeout)
                                          signalWorkerFunction,
                                          setThreadId,
                                          _progressThreadStartCallback,
-                                         _progressThreadStartCallbackArg,
+                                         _progressThreadStartCallbackData,
                                          _delayedSubmissionCollection);
 
   _progressThreadRunning.store(true, std::memory_order_release);

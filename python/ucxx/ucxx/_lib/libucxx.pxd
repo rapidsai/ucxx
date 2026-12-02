@@ -53,7 +53,6 @@ cdef class UCXAddress:
 cdef class UCXWorker:
     cdef:
         shared_ptr[Worker] _worker
-        dict _progress_thread_start_cb_data
         bint _enable_delayed_submission
         bint _enable_python_future
         uint64_t _context_feature_flags
