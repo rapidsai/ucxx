@@ -492,17 +492,6 @@ TEST_F(ComponentBuilderTest, ListenerBuilder)
   ASSERT_GT(listener->getPort(), 0u);
 }
 
-TEST_F(ComponentBuilderTest, ListenerBuilderWithoutCallback)
-{
-  auto listener = ucxx::ListenerBuilder(_worker, 0).build();
-  ASSERT_TRUE(listener != nullptr);
-  ASSERT_TRUE(listener->getHandle() != nullptr);
-
-  auto workerListener = _worker->listenerBuilder(0).build();
-  ASSERT_TRUE(workerListener != nullptr);
-  ASSERT_TRUE(workerListener->getHandle() != nullptr);
-}
-
 TEST_F(ComponentBuilderTest, ListenerBuilderHost)
 {
   auto builder = ucxx::ListenerBuilder(_worker, 0, listenerCallback, nullptr);

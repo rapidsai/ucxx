@@ -141,6 +141,9 @@ Listener::Listener(std::shared_ptr<Worker> worker,
   if (worker == nullptr || worker->getHandle() == nullptr) {
     throw ucxx::Error("Worker not initialized");
   }
+  if (!callback) {
+    utils::ucsErrorThrow(UCS_ERR_INVALID_PARAM, "Listener callback must not be empty");
+  }
 
   _callbackContext =
     std::make_unique<CallbackContext>(this, std::move(callback), std::move(callbackData), options);
@@ -242,8 +245,6 @@ void Listener::connCallback(ucp_conn_request_h connRequest, void* arg)
     rejectReason = "is closing";
   } else if (listener == nullptr) {
     rejectReason = "is being destroyed";
-  } else if (!callback) {
-    rejectReason = "has no connection callback";
   }
   if (rejectReason != nullptr) {
     if (state == CallbackContext::State::Constructing) {

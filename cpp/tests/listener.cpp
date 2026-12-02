@@ -1209,73 +1209,58 @@ TEST_P(ListenerCloseTest, ConnectionRequestDuringConstruction)
                     "thread progressing the worker, which cannot be constructing the listener";
   }
 
-  // Build a listener, connecting from a client worker before it is marked ready until the
-  // connection request delivered by the progress thread waits for construction.
+  // Connect from a client worker before the listener is marked ready, until the connection
+  // request delivered by the progress thread waits for construction. The callback receives
+  // the fully constructed listener that is returned.
   auto clientWorker = _context->workerBuilder().build();
-  auto build        = [&](ucxx::ListenerConnectionCallbackUserFunction callback) {
-    auto waiting = std::make_shared<std::atomic<bool>>(false);
-    std::shared_ptr<ucxx::Endpoint> client{nullptr};
-    ucxx::detail::ListenerInternalOptions options{};
-    options.onConstructionWait = [waiting]() { *waiting = true; };
-    options.beforeReady        = [&](std::shared_ptr<ucxx::Listener> listener) {
-      client = clientWorker->endpointBuilder("127.0.0.1", listener->getPort())
-                 .endpointErrorHandling(true)
-                 .build();
-      EXPECT_TRUE(loopWithTimeout(SafetyTimeout, [&]() {
-        clientWorker->progress();
-        return waiting->load();
-      }));
-    };
-    auto listener = ucxx::detail::ConstructorFactory::createListener(
-      _worker, "", 0, std::move(callback), nullptr, options);
-    return std::make_pair(listener, client);
+  std::shared_ptr<ucxx::Endpoint> client{nullptr};
+  auto waiting = std::make_shared<std::atomic<bool>>(false);
+  ucxx::detail::ListenerInternalOptions options{};
+  options.onConstructionWait = [waiting]() { *waiting = true; };
+  options.beforeReady        = [&](std::shared_ptr<ucxx::Listener> listener) {
+    client = clientWorker->endpointBuilder("127.0.0.1", listener->getPort())
+               .endpointErrorHandling(true)
+               .build();
+    EXPECT_TRUE(loopWithTimeout(SafetyTimeout, [&]() {
+      clientWorker->progress();
+      return waiting->load();
+    }));
   };
 
-  // The callback receives the fully constructed listener that is returned.
   std::mutex mutex{};
   std::condition_variable cv{};
   ucxx::Listener* receivedListener{nullptr};
   std::shared_ptr<ucxx::Endpoint> server{nullptr};
-  auto accepting = build([&](std::shared_ptr<ucxx::Listener> callbackListener,
-                             ucp_conn_request_h connRequest,
-                             std::shared_ptr<void>) {
-    auto endpoint =
-      callbackListener->endpointBuilder(connRequest).endpointErrorHandling(true).build();
-    std::lock_guard<std::mutex> lock(mutex);
-    receivedListener = callbackListener.get();
-    server           = endpoint;
-    cv.notify_all();
-  });
-  auto listener  = accepting.first;
+  auto listener = ucxx::detail::ConstructorFactory::createListener(
+    _worker,
+    "",
+    0,
+    [&](std::shared_ptr<ucxx::Listener> callbackListener,
+        ucp_conn_request_h connRequest,
+        std::shared_ptr<void>) {
+      auto endpoint =
+        callbackListener->endpointBuilder(connRequest).endpointErrorHandling(true).build();
+      std::lock_guard<std::mutex> lock(mutex);
+      receivedListener = callbackListener.get();
+      server           = endpoint;
+      cv.notify_all();
+    },
+    nullptr,
+    options);
   {
     std::unique_lock<std::mutex> lock(mutex);
     ASSERT_TRUE(cv.wait_for(lock, SafetyTimeout, [&server]() { return server != nullptr; }));
     EXPECT_EQ(receivedListener, listener.get());
   }
 
-  // Without a callback the connection request is rejected, not left unanswered.
-  auto rejecting      = build(nullptr);
-  auto rejectedClient = rejecting.second;
-  ASSERT_TRUE(loopWithTimeout(SafetyTimeout, [&]() {
-    clientWorker->progress();
-    return !rejectedClient->isAlive();
-  }));
-  EXPECT_THROW(rejectedClient->raiseOnError(), ucxx::RejectedError);
-
   listener->close();
 }
 
 TEST_P(ListenerCloseTest, NullCallback)
 {
-  // A listener without a callback rejects connection requests.
-  auto listener = _worker->listenerBuilder(0, nullptr, nullptr).build();
-
-  auto client = connect(listener->getPort());
-  ASSERT_TRUE(waitForRejectionOrCallback(client, 0));
-  ASSERT_FALSE(client->isAlive());
-  EXPECT_THROW(client->raiseOnError(), ucxx::RejectedError);
-  ASSERT_EQ(callbackCount(), 0u);
-  ASSERT_FALSE(listener->isClosed());
+  // A listener requires a callback.
+  EXPECT_THROW(std::ignore = _worker->listenerBuilder(0, nullptr, nullptr).build(),
+               ucxx::InvalidParamError);
 }
 
 INSTANTIATE_TEST_SUITE_P(ProgressModes,

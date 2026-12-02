@@ -32,13 +32,12 @@ class ListenerBuilder final {
    *
    * @param[in] worker worker from which to create the listener.
    * @param[in] port port which the listener should bind to.
-   * @param[in] callback callback to execute on incoming connections, if `nullptr`
-   *                     connection requests are rejected.
+   * @param[in] callback callback to execute on incoming connections, must not be empty.
    * @param[in] callbackData data to pass to the callback.
    */
   ListenerBuilder(std::shared_ptr<Worker> worker,
                   uint16_t port,
-                  ListenerConnectionCallbackUserFunction callback = nullptr,
+                  ListenerConnectionCallbackUserFunction callback,
                   ListenerConnectionCallbackUserData callbackData = nullptr);
 
   /** @brief `ListenerBuilder` destructor. */
@@ -57,6 +56,7 @@ class ListenerBuilder final {
    * @brief Implicit conversion operator to `shared_ptr<Listener>`.
    *
    * @return The constructed `shared_ptr<ucxx::Listener>` object.
+   * @throws ucxx::InvalidParamError if the callback is empty.
    */
   operator std::shared_ptr<Listener>();
 
@@ -79,6 +79,7 @@ class ListenerBuilder final {
    * Each call to build() creates a new `Listener` instance with the current parameters.
    *
    * @return The constructed `shared_ptr<ucxx::Listener>` object.
+   * @throws ucxx::InvalidParamError if the callback is empty.
    */
   [[nodiscard]] std::shared_ptr<Listener> build();
 

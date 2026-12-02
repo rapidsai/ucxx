@@ -854,14 +854,13 @@ class Worker : public Component {
    * implicit conversion starts a listener on this worker.
    *
    * @param[in] port port number where to listen at.
-   * @param[in] callback callback to handle each incoming connection, if `nullptr`
-   *                     connection requests are rejected.
+   * @param[in] callback callback to handle each incoming connection, must not be empty.
    * @param[in] callbackData data to pass to the callback.
    * @returns Builder to create the listener.
    */
   [[nodiscard]] ListenerBuilder listenerBuilder(
     uint16_t port,
-    ListenerConnectionCallbackUserFunction callback = nullptr,
+    ListenerConnectionCallbackUserFunction callback,
     ListenerConnectionCallbackUserData callbackData = nullptr);
 
   /**

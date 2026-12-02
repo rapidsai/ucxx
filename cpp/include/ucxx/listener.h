@@ -57,7 +57,7 @@ class Listener : public Component {
    *                          (wildcard).
    * @param[in] port          the port which the listener should be bound to.
    * @param[in] callback      user-defined callback to be executed on incoming client
-   *                          connections, may be `nullptr` to reject them.
+   *                          connections, must not be empty.
    * @param[in] callbackData  data to be passed to the callback.
    * @param[in] options       internal options, e.g., the time in nanoseconds `close()`
    *                          waits for the progress thread to destroy the UCP listener.
@@ -74,7 +74,7 @@ class Listener : public Component {
    *
    * Wait for construction to complete, then call the user-defined callback with the
    * listener, or reject the connection request if construction failed, the listener is
-   * closing or being destroyed, or no callback is set.
+   * closing or being destroyed.
    *
    * @param[in] connRequest handle to the connection request.
    * @param[in] arg         pointer to the `CallbackContext` of the `ucxx::Listener`.
