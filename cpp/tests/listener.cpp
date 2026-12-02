@@ -1156,6 +1156,52 @@ TEST_P(ListenerCloseTest, DestroyAfterCloseTimeout)
   EXPECT_FALSE(weakWorker.expired());
 }
 
+TEST_P(ListenerCloseTest, CloseReleasesCallbackData)
+{
+  // Callback data owning the accepted endpoint, which owns the listener: a reference cycle
+  // that `close()` must break.
+  struct Accepted {
+    std::mutex mutex{};
+    std::shared_ptr<ucxx::Endpoint> endpoint{nullptr};
+  };
+  auto accepted                        = std::make_shared<Accepted>();
+  std::weak_ptr<Accepted> weakAccepted = accepted;
+  auto listener =
+    _worker
+      ->listenerBuilder(
+        0,
+        [](std::shared_ptr<ucxx::Listener> listener,
+           ucp_conn_request_h connRequest,
+           std::shared_ptr<void> data) {
+          auto endpoint =
+            listener->endpointBuilder(connRequest).endpointErrorHandling(true).build();
+          auto accepted = std::static_pointer_cast<Accepted>(data);
+          std::lock_guard<std::mutex> lock(accepted->mutex);
+          accepted->endpoint = endpoint;
+        },
+        std::move(accepted))
+      .build();
+
+  connect(listener->getPort());
+  std::weak_ptr<ucxx::Endpoint> weakEndpoint;
+  ASSERT_TRUE(loopWithTimeout(SafetyTimeout, [&]() {
+    if (!isProgressThreadMode()) {
+      _worker->progress();
+    }
+    auto accepted = weakAccepted.lock();
+    std::lock_guard<std::mutex> lock(accepted->mutex);
+    weakEndpoint = accepted->endpoint;
+    return accepted->endpoint != nullptr;
+  }));
+
+  std::weak_ptr<ucxx::Listener> weakListener = listener;
+  listener->close();
+  EXPECT_TRUE(weakAccepted.expired());
+  listener = nullptr;
+  EXPECT_TRUE(weakEndpoint.expired());
+  EXPECT_TRUE(weakListener.expired());
+}
+
 TEST_P(ListenerCloseTest, ConnectionRequestDuringConstruction)
 {
   if (!isProgressThreadMode()) {

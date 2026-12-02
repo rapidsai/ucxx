@@ -130,7 +130,8 @@ class Listener;
  * `ucxx::Listener::endpointBuilder()`, or reject with `ucxx::Listener::reject()`. It
  * receives the listener, fully constructed even if the request arrives before the
  * listener is returned to its creator, do not capture the listener in the function or its
- * data, the listener keeps them alive until it is destroyed.
+ * data. The listener keeps them alive until `ucxx::Listener::close()` destroyed the UCP
+ * listener, including endpoints created from it that the data owns.
  */
 typedef std::function<void(std::shared_ptr<Listener>, ucp_conn_request_h, std::shared_ptr<void>)>
   ListenerConnectionCallbackUserFunction;

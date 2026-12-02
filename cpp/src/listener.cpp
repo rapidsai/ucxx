@@ -286,8 +286,14 @@ void Listener::destroyHandle()
   ucp_listener_destroy(handle);
   ucxx_trace("ucxx::Listener closed: %p, UCP handle: %p", this, handle);
 
+  // The callback cannot be called anymore, release it and its data, which may own endpoints
+  // created from this listener, once `mutex` is unlocked (deleters may need other locks).
+  ListenerConnectionCallbackUserFunction callback{nullptr};
+  ListenerConnectionCallbackUserData callbackData{nullptr};
   std::lock_guard<std::mutex> lock(_callbackContext->mutex);
   _callbackContext->handle = nullptr;
+  std::swap(callback, _callbackContext->callback);
+  std::swap(callbackData, _callbackContext->callbackData);
 }
 
 void Listener::close()

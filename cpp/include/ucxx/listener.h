@@ -122,7 +122,8 @@ class Listener : public Component {
    * method returns, the listener callback is not called anymore, including for
    * connection requests that were already received but not yet delivered, and it is
    * thus safe to release any resources referenced by the callback data. The callback and
-   * its data are released when the listener is destroyed. Endpoints previously created
+   * its data are released once the UCP listener is destroyed, possibly on the progress
+   * thread, a callback that is already executing keeps its own copy. Endpoints previously created
    * from this listener remain valid and may continue to keep this object alive.
    * Connection requests that are delivered after `close()` was called are rejected without
    * calling the listener callback, a listener callback that was already executing may
