@@ -33,8 +33,8 @@ namespace ucxx {
  * `ucxx::Listener` object:
  *
  * - Lifetime: if the UCP listener cannot be destroyed (see `Listener::close()`), this state
- *   is leaked together with the callback and its data instead of leaving UCP with a
- *   dangling pointer, and it rejects all connection requests delivered afterwards.
+ *   is leaked together with the callback, its data and the worker instead of leaving UCP
+ *   with a dangling pointer, and it rejects all connection requests delivered afterwards.
  * - Construction: UCP may deliver connection requests as soon as `ucp_listener_create()`
  *   started listening, before the constructor returns. They wait until
  *   `ConstructorFactory::createListener()` marks the listener `Ready`, or the constructor
@@ -66,6 +66,7 @@ struct Listener::CallbackContext {
   bool destroying{false};                  ///< Whether `handle` is being destroyed
   ListenerConnectionCallbackUserFunction callback{nullptr};  ///< User-defined callback
   ListenerConnectionCallbackUserData callbackData{nullptr};  ///< Data passed to `callback`
+  std::shared_ptr<Worker> worker{nullptr};                   ///< Keeps the worker alive if leaked
   const uint64_t constructionTimeout{0};  ///< Safety-net timeout waiting for construction
   const std::function<void()> onConstructionWait{};  ///< Internal hook, for testing
 
@@ -191,8 +192,9 @@ void Listener::closeOrLeak()
 
   if (!isClosed()) {
     // UCP may still call `connCallback()` with the callback context, which `close()` set
-    // to closing, so it rejects connection requests.
-    auto callbackContext = _callbackContext.release();
+    // to closing, so it rejects connection requests. The UCP listener needs its worker.
+    auto callbackContext    = _callbackContext.release();
+    callbackContext->worker = std::static_pointer_cast<Worker>(_parent);
     ucxx_error(
       "ucxx::Listener %p could not destroy the UCP listener %p, leaking it and its "
       "callback context %p to prevent a use-after-free",

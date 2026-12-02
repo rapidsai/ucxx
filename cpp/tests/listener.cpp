@@ -1077,14 +1077,22 @@ TEST_P(ListenerCloseTest, DestroyAfterCloseTimeout)
     GTEST_SKIP() << "Without a progress thread `close()` cannot time out";
   }
 
+  // A dedicated worker, leaked together with the UCP listener at the end, using TCP only
+  // so that repeated runs do not accumulate leaked shared memory.
+  auto worker = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
+                  .configMap({{"TLS", "tcp"}})
+                  .build()
+                  ->workerBuilder()
+                  .build();
+  worker->startProgressThread(_progressMode == ProgressMode::ThreadPolling);
+
   // The progress thread is blocked while the listener is destroyed, so `close()` times out
   // regardless of the timeout value, keep it short to make the test fast.
   ucxx::detail::ListenerInternalOptions options{};
   options.closeTimeout = 1000000 /* 1ms */;
   auto listener        = ucxx::detail::ConstructorFactory::createListener(
-    _worker, "", 0, listenerCloseCallback, nonOwning(&_container), options);
-  auto port   = listener->getPort();
-  auto handle = listener->getHandle();
+    worker, "", 0, listenerCloseCallback, nonOwning(&_container), options);
+  auto port = listener->getPort();
 
   // Block the progress thread until released.
   std::mutex mutex{};
@@ -1092,7 +1100,7 @@ TEST_P(ListenerCloseTest, DestroyAfterCloseTimeout)
   bool blocked = false;
   bool release = false;
   std::thread blocker([&]() {
-    std::ignore = _worker->registerGenericPre([&]() {
+    std::ignore = worker->registerGenericPre([&]() {
       std::unique_lock<std::mutex> lock(mutex);
       blocked = true;
       cv.notify_all();
@@ -1141,10 +1149,11 @@ TEST_P(ListenerCloseTest, DestroyAfterCloseTimeout)
   ASSERT_EQ(callbackCount(), 0u);
   ASSERT_EQ(callbackErrors(), std::vector<std::string>{});
 
-  // Destroy the leaked UCP listener so that it does not outlive the worker, its leaked
-  // callback context is intentionally never released.
-  ASSERT_TRUE(_worker->registerGenericPre([handle]() { ucp_listener_destroy(handle); },
-                                          30000000000 /* 30s */));
+  // The leaked UCP listener keeps its worker alive, intentionally never released.
+  worker->stopProgressThread();
+  std::weak_ptr<ucxx::Worker> weakWorker = worker;
+  worker                                 = nullptr;
+  EXPECT_FALSE(weakWorker.expired());
 }
 
 TEST_P(ListenerCloseTest, ConnectionRequestDuringConstruction)

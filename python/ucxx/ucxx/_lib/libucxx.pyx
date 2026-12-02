@@ -1796,8 +1796,8 @@ cdef class UCXListener():
         # Close it explicitly to stop accepting connections. The GIL must be released,
         # the progress thread may need it to complete an ongoing `_listener_callback`,
         # and destroying the C++ listener releases the callback data, whose deleter
-        # acquires the GIL. If it cannot be closed, later connection requests are
-        # rejected, by `_listener_callback` once this object is gone.
+        # acquires the GIL. If it cannot be closed, the C++ listener leaks the UCP
+        # listener with its worker, and later connection requests are rejected.
         cdef bint closed = True
 
         # `_listener` is not set if `create()` failed to build the listener.

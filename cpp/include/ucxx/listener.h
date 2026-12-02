@@ -156,7 +156,7 @@ class Listener : public Component {
    * is logged and `isClosed()` remains `false`. Connection requests delivered afterwards
    * are still rejected, and the destructor retries destroying the UCP listener. If that
    * times out as well, the destructor logs an error and leaks the UCP listener together
-   * with a small internal state, including the callback and its data, so that connection
+   * with a small internal state, the callback, its data and the worker, so that connection
    * requests delivered afterwards are still rejected instead of accessing the destroyed
    * object.
    *
