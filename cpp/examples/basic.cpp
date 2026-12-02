@@ -54,8 +54,10 @@ class ListenerContext {
 
 static void listener_cb(std::shared_ptr<ucxx::Listener> listener,
                         ucp_conn_request_h conn_request,
-                        ListenerContext* listener_ctx)
+                        ucxx::ListenerConnectionCallbackUserData data)
 {
+  auto listener_ctx = std::static_pointer_cast<ListenerContext>(data);
+
   char ip_str[INET6_ADDRSTRLEN];
   char port_str[INET6_ADDRSTRLEN];
   ucp_conn_request_attr_t attr{};
@@ -279,18 +281,10 @@ int main(int argc, char** argv)
   // Setup: create UCP context, worker, listener and client endpoint.
   auto context      = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
   auto worker       = context->workerBuilder().build();
-  auto listener_ctx = std::make_unique<ListenerContext>(worker);
-  // `listener_ctx` outlives the listener, capture a non-owning pointer. The callback
+  auto listener_ctx = std::make_shared<ListenerContext>(worker);
+  // The listener owns `listener_ctx` as callback data until it is closed. The callback
   // receives the listener, it may be called before `build()` returns.
-  auto listener = worker
-                    ->listenerBuilder(args.listener_port,
-                                      [listener_ctx = listener_ctx.get()](
-                                        std::shared_ptr<ucxx::Listener> listener,
-                                        ucp_conn_request_h conn_request,
-                                        ucxx::ListenerConnectionCallbackUserData) {
-                                        listener_cb(listener, conn_request, listener_ctx);
-                                      })
-                    .build();
+  auto listener = worker->listenerBuilder(args.listener_port, listener_cb, listener_ctx).build();
   auto endpoint =
     worker->endpointBuilder("127.0.0.1", args.listener_port).endpointErrorHandling().build();
 
@@ -388,6 +382,10 @@ int main(int argc, char** argv)
   for (size_t i = 0; i < sendBuffers.size(); ++i) {
     verify_buffers(sendBuffers[i].get(), recvBuffers[i].get());
   }
+
+  // Stop accepting connections. The listener releases `listener_ctx`, which owns the server
+  // endpoint, which owns the listener. With a progress thread, close before stopping it.
+  listener->close();
 
   // Stop progress thread
   if (args.progress_mode == ProgressMode::ThreadBlocking ||
