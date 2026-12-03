@@ -1756,6 +1756,8 @@ cdef void _listener_callback(ucp_conn_request_h conn_request, void *args) with g
         # this thread, not created by Python, registers a `threading._DummyThread` that
         # is only removed when the thread exits (never before Python 3.13), which leak
         # checks such as `distributed.utils_test.check_thread_leak()` report as leaked.
+        # Thus, those checks still fail with debug logging enabled (e.g.,
+        # `UCXPY_LOG_LEVEL=DEBUG`), and when logging unexpected errors below.
         logger.debug(f"{type(e)} when calling listener callback: {e}")
     except Exception as e:
         logger.error(f"{type(e)} when calling listener callback: {e}")
