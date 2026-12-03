@@ -33,7 +33,9 @@ class ListenerBuilder final {
    * @param[in] worker worker from which to create the listener.
    * @param[in] port port which the listener should bind to.
    * @param[in] callback callback to execute on incoming connections, must not be empty.
-   * @param[in] callbackData data to pass to the callback.
+   * @param[in] callbackData data to pass to the callback, see
+   *                         `ucxx::ListenerConnectionCallbackUserData` for ownership
+   *                         cycles with the listener.
    */
   ListenerBuilder(std::shared_ptr<Worker> worker,
                   uint16_t port,

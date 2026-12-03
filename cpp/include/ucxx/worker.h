@@ -859,7 +859,9 @@ class Worker : public Component {
    *
    * @param[in] port port number where to listen at.
    * @param[in] callback callback to handle each incoming connection, must not be empty.
-   * @param[in] callbackData data to pass to the callback.
+   * @param[in] callbackData data to pass to the callback, see
+   *                         `ucxx::ListenerConnectionCallbackUserData` for ownership
+   *                         cycles with the listener.
    * @returns Builder to create the listener.
    */
   [[nodiscard]] ListenerBuilder listenerBuilder(

@@ -161,6 +161,13 @@ typedef std::function<void(std::shared_ptr<Listener>, ucp_conn_request_h, std::s
  *
  * Data passed to the user-defined function provided to the listener connection callback,
  * which the custom user-defined function may act upon.
+ *
+ * If the data, or anything the function captures, owns the listener, directly or through
+ * an object that owns it (e.g., a context holding the listener), it forms a reference
+ * cycle: the listener is never destroyed, so its destructor cannot break the cycle. Such
+ * users must either call `ucxx::Listener::close()` explicitly, which releases the
+ * function and its data, or hold only weak references, e.g., capture a `std::weak_ptr`
+ * and reject connection requests once it expired.
  */
 typedef std::shared_ptr<void> ListenerConnectionCallbackUserData;
 
