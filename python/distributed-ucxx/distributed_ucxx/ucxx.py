@@ -632,7 +632,6 @@ class UCXX(Comm):
                     # e.g., by `asyncio.CancelledError`, otherwise the endpoint
                     # remains open, see `write()`.
                     self.abort()
-                    self._ep = None
 
     def abort(self):
         self._closed = True
