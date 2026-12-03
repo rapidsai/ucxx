@@ -335,7 +335,9 @@ void Listener::close()
     // listener callback), so the progress thread never waits for itself. The handle
     // remains valid until destroyed, so that a listener callback that is executing
     // concurrently can still use it, therefore `mutex` must not be held while
-    // waiting. If the wait times out the callback is canceled and never executes.
+    // waiting. If the wait times out the callback is canceled and guaranteed never to
+    // execute (rapidsai/ucxx#815), which is the only reason capturing `this` is safe: the
+    // destructor may leak the UCP listener and free this object right after a timeout.
     if (_callbackContext->onCloseWait) {
       _callbackContext->onCloseWait();
     }
