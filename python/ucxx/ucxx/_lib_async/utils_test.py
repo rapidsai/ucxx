@@ -259,3 +259,36 @@ async def wait_listener_client_handlers(listener):
     if not ucxx.core._get_ctx().progress_mode.startswith("thread"):
         progress = ucxx.progress
     await listener._wait_for_active_clients(progress=progress)
+
+
+def release_captured_log_exceptions(item: pytest.Item) -> None:
+    """Release the exceptions of log records captured by pytest during a test.
+
+    pytest keeps the log records captured during the setup and call phases of a test
+    until after its teardown. Records logged with ``exc_info`` keep the exception,
+    and through its traceback the locals of every frame it propagated through, e.g.,
+    ``self`` of a cancelled ``ApplicationContext.create_endpoint()``. That prevents
+    ``ucxx.reset()`` from releasing the ``ApplicationContext`` during teardown, even
+    though the test passed and no UCXX resources are actually alive.
+
+    The records were already formatted into the test report when emitted, thus
+    replacing ``exc_info`` by its formatted text (``exc_text``) loses nothing. Unlike
+    clearing the frames, this does not finalize coroutines that are still suspended.
+
+    Parameters
+    ----------
+    item: pytest.Item
+        The test item, e.g., ``request.node``.
+    """
+    try:
+        from _pytest.logging import caplog_records_key
+    except ImportError:  # pragma: no cover
+        return
+
+    formatter = logging.Formatter()
+    for records in item.stash.get(caplog_records_key, {}).values():
+        for record in records:
+            if record.exc_info:
+                if record.exc_text is None:
+                    record.exc_text = formatter.formatException(record.exc_info)
+                record.exc_info = None
