@@ -3,6 +3,7 @@
 
 
 import asyncio
+import atexit
 import enum
 import functools
 from pickle import PickleBuffer
@@ -43,6 +44,16 @@ from .ucxx_api cimport *
 include "tag.pyx"
 
 logger = logging.getLogger("ucx")
+
+
+def _set_python_finalizing() -> None:
+    with nogil:
+        setPythonFinalizing()
+
+
+# Python objects owned by C++ are leaked instead of released once the interpreter
+# finalizes, `atexit` hooks run before it is marked finalizing.
+atexit.register(_set_python_finalizing)
 
 
 cdef class TagProbeResult:

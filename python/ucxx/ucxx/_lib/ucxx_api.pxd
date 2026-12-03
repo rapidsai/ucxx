@@ -137,6 +137,7 @@ cdef extern from "<ucxx/python/api.h>" namespace "ucxx::python" nogil:
 # Requires the GIL, it creates a new reference to `obj`.
 cdef extern from "<ucxx/python/api.h>" namespace "ucxx::python":
     shared_ptr[void] createPythonObjectReference(object obj) except +raise_py_error
+    void setPythonFinalizing() noexcept nogil
 
 
 cdef extern from "<ucxx/buffer.h>" namespace "ucxx" nogil:
