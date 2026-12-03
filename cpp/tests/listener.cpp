@@ -859,6 +859,101 @@ class ListenerCloseTest : public ::testing::Test,
       return !client->isAlive() || callbackCount() > count;
     });
   }
+
+  /**
+   * Destroy a listener whose `close()` times out, optionally calling `close()` explicitly
+   * before, then check that it rejects connection requests delivered afterwards.
+   */
+  void destroyAfterCloseTimeout(bool explicitClose)
+  {
+    // A dedicated worker, leaked together with the UCP listener at the end, using TCP only
+    // so that repeated runs do not accumulate leaked shared memory.
+    auto worker = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
+                    .configMap({{"TLS", "tcp"}})
+                    .build()
+                    ->workerBuilder()
+                    .build();
+    worker->startProgressThread(_progressMode == ProgressMode::ThreadPolling);
+
+    // The progress thread is blocked while the listener is destroyed, so `close()` times out
+    // regardless of the timeout value, keep it short to make the test fast.
+    ucxx::detail::ListenerInternalOptions options{};
+    options.closeTimeout = 1000000 /* 1ms */;
+    auto closeWaits      = std::make_shared<std::atomic<size_t>>(0);
+    options.onCloseWait  = [closeWaits]() { ++*closeWaits; };
+    auto listener        = ucxx::detail::ConstructorFactory::createListener(
+      worker, "", 0, listenerCloseCallback, nonOwning(&_container), options);
+    auto port = listener->getPort();
+
+    // Block the progress thread until released.
+    std::mutex mutex{};
+    std::condition_variable cv{};
+    bool blocked = false;
+    bool release = false;
+    std::thread blocker([&]() {
+      std::ignore = worker->registerGenericPre([&]() {
+        std::unique_lock<std::mutex> lock(mutex);
+        blocked = true;
+        cv.notify_all();
+        cv.wait(lock, [&release]() { return release; });
+      });
+    });
+    auto unblock = [&]() {
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+      }
+      cv.notify_all();
+      blocker.join();
+    };
+    bool progressThreadBlocked = false;
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      progressThreadBlocked = cv.wait_for(lock, SafetyTimeout, [&blocked]() { return blocked; });
+    }
+    if (!progressThreadBlocked) {
+      unblock();
+      FAIL() << "The progress thread did not execute the blocking callback";
+    }
+
+    if (explicitClose) {
+      listener->close();
+      EXPECT_FALSE(listener->isClosed());
+      EXPECT_EQ(closeWaits->load(), 1u);
+    }
+
+    // Destroy the listener while `close()` cannot destroy the UCP listener, which remains
+    // alive and keeps listening. After an explicit `close()` timed out, the destructor
+    // does not wait again.
+    std::weak_ptr<ucxx::Listener> weakListener = listener;
+    listener                                   = nullptr;
+    EXPECT_TRUE(weakListener.expired());
+    EXPECT_EQ(closeWaits->load(), 1u);
+
+    // Connect from another worker progressed by this thread, the connection request can
+    // only be delivered to the UCP listener of the destroyed `ucxx::Listener` once the
+    // progress thread is unblocked.
+    auto clientWorker = _context->workerBuilder().build();
+    auto client =
+      clientWorker->endpointBuilder("127.0.0.1", port).endpointErrorHandling(true).build();
+    unblock();
+
+    // The connection request must be rejected without accessing the destroyed listener and
+    // without calling the listener callback.
+    ASSERT_TRUE(loopWithTimeout(SafetyTimeout, [&clientWorker, &client]() {
+      clientWorker->progress();
+      return !client->isAlive();
+    }));
+    EXPECT_THROW(client->raiseOnError(), ucxx::RejectedError);
+    ASSERT_EQ(callbackCount(), 0u);
+    ASSERT_EQ(callbackErrors(), std::vector<std::string>{});
+
+    // The leaked UCP listener keeps its worker alive, intentionally never released.
+    worker->stopProgressThread();
+    std::weak_ptr<ucxx::Worker> weakWorker = worker;
+    worker                                 = nullptr;
+    EXPECT_FALSE(weakWorker.expired());
+  }
 };
 
 TEST_P(ListenerCloseTest, CloseStopsCallbacks)
@@ -1084,84 +1179,15 @@ TEST_P(ListenerCloseTest, DestroyAfterCloseTimeout)
   if (!isProgressThreadMode()) {
     GTEST_SKIP() << "Without a progress thread `close()` cannot time out";
   }
+  destroyAfterCloseTimeout(false);
+}
 
-  // A dedicated worker, leaked together with the UCP listener at the end, using TCP only
-  // so that repeated runs do not accumulate leaked shared memory.
-  auto worker = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
-                  .configMap({{"TLS", "tcp"}})
-                  .build()
-                  ->workerBuilder()
-                  .build();
-  worker->startProgressThread(_progressMode == ProgressMode::ThreadPolling);
-
-  // The progress thread is blocked while the listener is destroyed, so `close()` times out
-  // regardless of the timeout value, keep it short to make the test fast.
-  ucxx::detail::ListenerInternalOptions options{};
-  options.closeTimeout = 1000000 /* 1ms */;
-  auto listener        = ucxx::detail::ConstructorFactory::createListener(
-    worker, "", 0, listenerCloseCallback, nonOwning(&_container), options);
-  auto port = listener->getPort();
-
-  // Block the progress thread until released.
-  std::mutex mutex{};
-  std::condition_variable cv{};
-  bool blocked = false;
-  bool release = false;
-  std::thread blocker([&]() {
-    std::ignore = worker->registerGenericPre([&]() {
-      std::unique_lock<std::mutex> lock(mutex);
-      blocked = true;
-      cv.notify_all();
-      cv.wait(lock, [&release]() { return release; });
-    });
-  });
-  auto unblock = [&]() {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      release = true;
-    }
-    cv.notify_all();
-    blocker.join();
-  };
-  bool progressThreadBlocked = false;
-  {
-    std::unique_lock<std::mutex> lock(mutex);
-    progressThreadBlocked = cv.wait_for(lock, SafetyTimeout, [&blocked]() { return blocked; });
+TEST_P(ListenerCloseTest, DestroyAfterExplicitCloseTimeout)
+{
+  if (!isProgressThreadMode()) {
+    GTEST_SKIP() << "Without a progress thread `close()` cannot time out";
   }
-  if (!progressThreadBlocked) {
-    unblock();
-    FAIL() << "The progress thread did not execute the blocking callback";
-  }
-
-  // Destroy the listener while `close()` cannot destroy the UCP listener, which remains
-  // alive and keeps listening.
-  std::weak_ptr<ucxx::Listener> weakListener = listener;
-  listener                                   = nullptr;
-  EXPECT_TRUE(weakListener.expired());
-
-  // Connect from another worker progressed by this thread, the connection request can
-  // only be delivered to the UCP listener of the destroyed `ucxx::Listener` once the
-  // progress thread is unblocked.
-  auto clientWorker = _context->workerBuilder().build();
-  auto client =
-    clientWorker->endpointBuilder("127.0.0.1", port).endpointErrorHandling(true).build();
-  unblock();
-
-  // The connection request must be rejected without accessing the destroyed listener and
-  // without calling the listener callback.
-  ASSERT_TRUE(loopWithTimeout(SafetyTimeout, [&clientWorker, &client]() {
-    clientWorker->progress();
-    return !client->isAlive();
-  }));
-  EXPECT_THROW(client->raiseOnError(), ucxx::RejectedError);
-  ASSERT_EQ(callbackCount(), 0u);
-  ASSERT_EQ(callbackErrors(), std::vector<std::string>{});
-
-  // The leaked UCP listener keeps its worker alive, intentionally never released.
-  worker->stopProgressThread();
-  std::weak_ptr<ucxx::Worker> weakWorker = worker;
-  worker                                 = nullptr;
-  EXPECT_FALSE(weakWorker.expired());
+  destroyAfterCloseTimeout(true);
 }
 
 TEST_P(ListenerCloseTest, CloseReleasesCallbackData)

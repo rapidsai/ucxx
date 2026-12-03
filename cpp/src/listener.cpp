@@ -59,6 +59,7 @@ struct Listener::CallbackContext {
 
   const void* owner{nullptr};        ///< The owning `ucxx::Listener`, for logging only
   std::atomic<bool> closing{false};  ///< Whether `close()` was called
+  std::atomic<bool> closeTimedOut{false};  ///< Whether `close()` timed out destroying `handle`
   std::mutex mutex{};                ///< Protects all members below, except for the constant ones
   std::condition_variable stateChanged{};  ///< Notified when `state` changes
   State state{State::Constructing};        ///< Construction state of the owning listener
@@ -70,6 +71,7 @@ struct Listener::CallbackContext {
   std::shared_ptr<Worker> worker{nullptr};                   ///< Keeps the worker alive if leaked
   const uint64_t constructionTimeout{0};  ///< Safety-net timeout waiting for construction
   const std::function<void()> onConstructionWait{};  ///< Internal hook, for testing
+  const std::function<void()> onCloseWait{};         ///< Internal hook, for testing
 
   CallbackContext(const void* owner,
                   ListenerConnectionCallbackUserFunction callback,
@@ -79,7 +81,8 @@ struct Listener::CallbackContext {
       callback(std::move(callback)),
       callbackData(std::move(callbackData)),
       constructionTimeout(options.constructionTimeout),
-      onConstructionWait(options.onConstructionWait)
+      onConstructionWait(options.onConstructionWait),
+      onCloseWait(options.onCloseWait)
   {
   }
 
@@ -192,7 +195,10 @@ void Listener::closeOrLeak()
   // failed) are rejected, they must not block closing.
   _callbackContext->completeConstruction(CallbackContext::State::Failed);
 
-  close();
+  // Waiting again after a timeout would most likely time out too, delaying destruction.
+  if (!_callbackContext->closeTimedOut.load()) {
+    close();
+  }
 
   if (!isClosed()) {
     // UCP may still call `connCallback()` with the callback context, which `close()` set
@@ -330,7 +336,11 @@ void Listener::close()
     // remains valid until destroyed, so that a listener callback that is executing
     // concurrently can still use it, therefore `mutex` must not be held while
     // waiting. If the wait times out the callback is canceled and never executes.
+    if (_callbackContext->onCloseWait) {
+      _callbackContext->onCloseWait();
+    }
     if (!worker->registerGenericPre([this]() { destroyHandle(); }, _closeTimeout)) {
+      _callbackContext->closeTimedOut.store(true);
       ucxx_error(
         "ucxx::Listener %p timed out waiting for the progress thread to destroy the UCP "
         "listener %p",

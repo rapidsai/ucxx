@@ -89,6 +89,8 @@ class Listener : public Component {
   /**
    * @brief Close the listener, leaking `_callbackContext` if the UCP listener could not be
    * destroyed.
+   *
+   * Does not wait again if a previous `close()` timed out, leaking immediately instead.
    */
   void closeOrLeak();
 
@@ -129,7 +131,8 @@ class Listener : public Component {
    * calling the listener callback, a listener callback that was already executing may
    * still use the listener, e.g., to create an endpoint from its connection request.
    *
-   * This method is idempotent and is called by the destructor.
+   * This method is idempotent and is called by the destructor, unless a previous call
+   * timed out (see below).
    *
    * When the worker progress thread is running, this method may be called from any
    * thread, and every call returns only after the UCP listener was destroyed, unless the
@@ -155,11 +158,12 @@ class Listener : public Component {
    *
    * If the progress thread does not destroy the UCP listener within 10 seconds an error
    * is logged and `isClosed()` remains `false`. Connection requests delivered afterwards
-   * are still rejected, and the destructor retries destroying the UCP listener. If that
-   * times out as well, the destructor logs an error and leaks the UCP listener together
-   * with a small internal state, the callback, its data and the worker, so that connection
-   * requests delivered afterwards are still rejected instead of accessing the destroyed
-   * object.
+   * are still rejected, and calling this method again retries destroying the UCP
+   * listener. The destructor calls this method only if no previous call timed out. If the
+   * UCP listener is still not destroyed then, the destructor logs an error and leaks it
+   * together with a small internal state, the callback, its data and the worker, so that
+   * connection requests delivered afterwards are still rejected instead of accessing the
+   * destroyed object.
    *
    * @code{.cpp}
    * // listener is `std::shared_ptr<ucxx::Listener>`

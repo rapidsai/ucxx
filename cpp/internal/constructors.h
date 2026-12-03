@@ -43,6 +43,7 @@ struct ListenerInternalOptions {
   uint64_t constructionTimeout{10000000000};  ///< Safety net waiting for construction (ns)
   std::function<void(std::shared_ptr<Listener>)> beforeReady{};  ///< Before marking ready
   std::function<void()> onConstructionWait{};  ///< When a request waits for construction
+  std::function<void()> onCloseWait{};         ///< When `close()` waits for the progress thread
 };
 
 /**
