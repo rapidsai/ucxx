@@ -60,6 +60,11 @@ void Notifier::runRequestNotifier()
   }
 }
 
+void Notifier::consumeStopRequest()
+{
+  _notifierThreadFutureStatusFinished = RequestNotifierThreadState::Running;
+}
+
 RequestNotifierWaitState Notifier::waitRequestNotifierWithoutTimeout()
 {
   ucxx_trace_req("ucxx::python::Notifier::%s", __func__);
@@ -75,6 +80,9 @@ RequestNotifierWaitState Notifier::waitRequestNotifierWithoutTimeout()
 
   ucxx_trace_req("ucxx::python::Notifier::%s, unlock: %d", __func__, static_cast<int>(state));
   _notifierThreadFutureStatusReady = false;
+  if (state == RequestNotifierWaitState::Shutdown) {
+    consumeStopRequest();
+  }
 
   return state;
 }
@@ -97,6 +105,8 @@ RequestNotifierWaitState Notifier::waitRequestNotifierWithTimeout(uint64_t perio
   ucxx_trace_req("ucxx::python::Notifier::%s, unlock: %d", __func__, static_cast<int>(state));
   if (state == RequestNotifierWaitState::Ready) {
     _notifierThreadFutureStatusReady = false;
+  } else if (state == RequestNotifierWaitState::Shutdown) {
+    consumeStopRequest();
   }
 
   return state;
@@ -106,9 +116,12 @@ RequestNotifierWaitState Notifier::waitRequestNotifier(uint64_t period)
 {
   ucxx_trace_req("ucxx::python::Notifier::%s", __func__);
 
-  if (_notifierThreadFutureStatusFinished == RequestNotifierThreadState::Stopping) {
-    _notifierThreadFutureStatusFinished = RequestNotifierThreadState::Running;
-    return RequestNotifierWaitState::Shutdown;
+  {
+    std::lock_guard<std::mutex> lock(_notifierThreadMutex);
+    if (_notifierThreadFutureStatusFinished == RequestNotifierThreadState::Stopping) {
+      consumeStopRequest();
+      return RequestNotifierWaitState::Shutdown;
+    }
   }
 
   return (period > 0) ? waitRequestNotifierWithTimeout(period)
@@ -126,6 +139,7 @@ void Notifier::stopRequestNotifierThread()
 
 bool Notifier::isRunning() const
 {
+  std::lock_guard<std::mutex> lock(_notifierThreadMutex);
   return _notifierThreadFutureStatusReady ||
          _notifierThreadFutureStatusFinished == RequestNotifierThreadState::Running;
 }

@@ -1,5 +1,5 @@
 /**
- * SPDX-FileCopyrightText: Copyright (c) 2022-2025, NVIDIA CORPORATION & AFFILIATES.
+ * SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #pragma once
@@ -25,7 +25,7 @@ namespace python {
  */
 class Notifier : public ::ucxx::Notifier {
  private:
-  std::mutex _notifierThreadMutex{};  ///< Mutex to access thread's resources
+  mutable std::mutex _notifierThreadMutex{};  ///< Mutex to access thread's resources
   std::vector<std::pair<std::shared_ptr<::ucxx::Future>, ucs_status_t>>
     _notifierThreadFutureStatus{};               ///< Container with futures and statuses to set
   bool _notifierThreadFutureStatusReady{false};  ///< Whether a future is scheduled for notification
@@ -62,6 +62,16 @@ class Notifier : public ::ucxx::Notifier {
    * @param[in] period the time to wait for an event before unblocking.
    */
   [[nodiscard]] RequestNotifierWaitState waitRequestNotifierWithTimeout(uint64_t period);
+
+  /**
+   * @brief Consume a stop request.
+   *
+   * Reset the state of the notifier thread after a stop request ended a wait, so that a
+   * subsequent wait, e.g., of a restarted notifier thread, is not ended by it as well.
+   *
+   * @warning `_notifierThreadMutex` must be held by the caller.
+   */
+  void consumeStopRequest();
 
  public:
   Notifier(const Notifier&)            = delete;
