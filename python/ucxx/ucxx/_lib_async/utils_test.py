@@ -4,6 +4,7 @@
 import io
 import logging
 import os
+import warnings
 from contextlib import contextmanager
 
 import numpy as np
@@ -281,8 +282,16 @@ def release_captured_log_exceptions(item: pytest.Item) -> None:
         The test item, e.g., ``request.node``.
     """
     try:
+        # Private pytest API, there is no public way to access the captured records
+        # of all phases of a test.
         from _pytest.logging import caplog_records_key
     except ImportError:  # pragma: no cover
+        warnings.warn(
+            "Could not import `_pytest.logging.caplog_records_key`, exceptions of log "
+            "records captured by pytest are not released before resetting UCXX, which "
+            "may fail if they reference UCXX objects.",
+            stacklevel=2,
+        )
         return
 
     formatter = logging.Formatter()
