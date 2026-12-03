@@ -948,7 +948,9 @@ class ListenerCloseTest : public ::testing::Test,
     ASSERT_EQ(callbackCount(), 0u);
     ASSERT_EQ(callbackErrors(), std::vector<std::string>{});
 
-    // The leaked UCP listener keeps its worker alive, intentionally never released.
+    // The leaked UCP listener keeps its worker alive, intentionally never released. The
+    // leaked objects stay reachable from UCP, so LeakSanitizer does not report them; if it
+    // ever does, suppress the `Listener::CallbackContext` allocation.
     worker->stopProgressThread();
     std::weak_ptr<ucxx::Worker> weakWorker = worker;
     worker                                 = nullptr;
