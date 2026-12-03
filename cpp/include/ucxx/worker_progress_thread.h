@@ -71,10 +71,10 @@ class WorkerProgressThread {
    * @brief The function executed in the new thread.
    *
    * This function ensures the `startCallback` is executed once at the start of the thread,
-   * releasing it and its data right after,
-   * subsequently starting a continuous loop that processes any delayed submission requests
-   * that are pending in the `delayedSubmissionCollection` followed by the execution of the
-   * `progressFunction`, the loop repeats until `stop` is set.
+   * releasing it and its data right after, subsequently starting a continuous loop that
+   * processes any delayed submission requests that are pending in the
+   * `delayedSubmissionCollection` followed by the execution of the `progressFunction`, the
+   * loop repeats until `stop` is set.
    *
    * @param[in] progressFunction            user-defined progress function implementation.
    * @param[in] stop                        reference to the stop signal causing the
