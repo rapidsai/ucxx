@@ -57,10 +57,10 @@ struct Listener::CallbackContext {
     Failed,        ///< Construction failed, connection requests are rejected
   };
 
-  const void* owner{nullptr};        ///< The owning `ucxx::Listener`, for logging only
-  std::atomic<bool> closing{false};  ///< Whether `close()` was called
+  const void* owner{nullptr};              ///< The owning `ucxx::Listener`, for logging only
+  std::atomic<bool> closing{false};        ///< Whether `close()` was called
   std::atomic<bool> closeTimedOut{false};  ///< Whether `close()` timed out destroying `handle`
-  std::mutex mutex{};                ///< Protects all members below, except for the constant ones
+  std::mutex mutex{};  ///< Protects all members below, except for the constant ones
   std::condition_variable stateChanged{};  ///< Notified when `state` changes
   State state{State::Constructing};        ///< Construction state of the owning listener
   std::weak_ptr<Listener> listener{};      ///< The owning listener, set when ready
