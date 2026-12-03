@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import asyncio
+import gc
 import threading
 import time
+import warnings
 from queue import Queue
 
 import numpy as np
@@ -11,7 +13,10 @@ import pytest
 
 import ucxx
 import ucxx._lib.libucxx as ucx_api
-from ucxx._lib_async.notifier_thread import _notifierThread
+from ucxx._lib_async.notifier_thread import (
+    _notifierThread,
+    _schedule_request_notifier,
+)
 
 
 class _ShutdownWhileReadyWorker:
@@ -97,3 +102,18 @@ async def test_notifier_thread_stops_promptly_and_restarts():
     await client_ep.close()
     await server_ep.close()
     listener.close()
+
+
+@pytest.mark.asyncio
+async def test_schedule_request_notifier_closed_event_loop():
+    """Scheduling the request notifier in a closed event loop must not leave behind
+    a coroutine that is never awaited."""
+    event_loop = asyncio.new_event_loop()
+    event_loop.close()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _schedule_request_notifier(None, event_loop)
+        gc.collect()
+
+    assert not [w for w in caught if "never awaited" in str(w.message)]

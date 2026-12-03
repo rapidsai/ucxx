@@ -30,12 +30,13 @@ async def _notifier_coroutine(worker):
 def _schedule_request_notifier(worker, event_loop):
     """Run the request notifier in the event loop, setting futures of completed
     requests."""
+    coroutine = _run_request_notifier(worker)
     try:
-        task = asyncio.run_coroutine_threadsafe(
-            _run_request_notifier(worker), event_loop
-        )
+        task = asyncio.run_coroutine_threadsafe(coroutine, event_loop)
     except RuntimeError as e:
-        # The event loop is closed, there is nothing left to notify.
+        # The event loop is closed, there is nothing left to notify. Close the
+        # coroutine, which would otherwise never be awaited.
+        coroutine.close()
         logger.debug(f"Notifier Thread could not schedule request notifier: {e}")
         return
     try:
@@ -44,6 +45,10 @@ def _schedule_request_notifier(worker, event_loop):
         # Do NOT cancel the task here. run_request_notifier() sets asyncio
         # Futures for completed UCX requests; cancelling leaves them unset and
         # causes send/recv to hang.
+        #
+        # This is also the expected path when stopping the notifier thread from the
+        # event loop, which is blocked joining this thread, if a request completed
+        # right before. The task then runs once `stop_notifier_thread()` returns.
         logger.debug("Notifier Thread Result Timeout (task left scheduled)")
     except Exception as e:
         logger.debug(f"Notifier Thread Result Exception: {e}")
@@ -77,10 +82,12 @@ def _notifierThread(event_loop, worker, q):
             _schedule_request_notifier(worker, event_loop)
 
         # Only the queue decides when to shut down. `stop_notifier_thread()` also
-        # calls `stop_request_notifier_thread()` to wake this thread up, but the C++
-        # notifier keeps its stopping state until a subsequent wait consumes it. If
-        # this thread exits before that, the next notifier thread's first wait
-        # returns `Shutdown`, which must not stop it.
+        # calls `stop_request_notifier_thread()` to wake this thread up, but if the
+        # stop request doesn't end a wait, e.g., because it arrives after the wait
+        # returned `Ready` or timed out, the C++ notifier keeps it until a subsequent
+        # wait consumes it. If this thread exits on the queued shutdown request
+        # before that, the next notifier thread's first wait returns `Shutdown`,
+        # which must not stop it.
         if shutdown is True:
             break
 
