@@ -4,6 +4,7 @@
  */
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include <ucxx/log.h>
 #include <ucxx/utils/callback_notifier.h>
@@ -15,8 +16,8 @@ void WorkerProgressThread::progressUntilSync(
   std::function<bool(void)> progressFunction,
   std::shared_ptr<std::atomic<bool>> stop,
   std::function<void(void)> setThreadId,
-  ProgressThreadStartCallback startCallback,
-  ProgressThreadStartCallbackArg startCallbackArg,
+  ProgressThreadStartCallbackUserFunction startCallback,
+  ProgressThreadStartCallbackUserData startCallbackData,
   std::shared_ptr<DelayedSubmissionCollection> delayedSubmissionCollection)
 {
   /**
@@ -27,8 +28,11 @@ void WorkerProgressThread::progressUntilSync(
   setThreadId();
 
   if (startCallback) {
-    startCallback(startCallbackArg);
+    startCallback(startCallbackData);
   }
+  // Only needed at the start, release this thread's copies (the worker keeps its own).
+  startCallback     = nullptr;
+  startCallbackData = nullptr;
 
   while (!stop->load(std::memory_order_acquire)) {
     delayedSubmissionCollection->processPre();
@@ -44,21 +48,19 @@ WorkerProgressThread::WorkerProgressThread(
   std::function<bool(void)> progressFunction,
   std::function<void(void)> signalWorkerFunction,
   std::function<void(void)> setThreadId,
-  ProgressThreadStartCallback startCallback,
-  ProgressThreadStartCallbackArg startCallbackArg,
+  ProgressThreadStartCallbackUserFunction startCallback,
+  ProgressThreadStartCallbackUserData startCallbackData,
   std::shared_ptr<DelayedSubmissionCollection> delayedSubmissionCollection)
   : _pollingMode(pollingMode),
     _signalWorkerFunction(signalWorkerFunction),
-    _startCallback(startCallback),
-    _startCallbackArg(startCallbackArg),
     _delayedSubmissionCollection(delayedSubmissionCollection)
 {
   _thread = std::thread(WorkerProgressThread::progressUntilSync,
                         progressFunction,
                         _stop,
                         setThreadId,
-                        _startCallback,
-                        _startCallbackArg,
+                        std::move(startCallback),
+                        std::move(startCallbackData),
                         _delayedSubmissionCollection);
 }
 

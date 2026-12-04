@@ -19,7 +19,11 @@
 
 namespace {
 
-static void listenerCallback(ucp_conn_request_h, void*) {}
+static void listenerCallback(std::shared_ptr<ucxx::Listener>,
+                             ucp_conn_request_h,
+                             std::shared_ptr<void>)
+{
+}
 
 static std::vector<std::string> TlsConfig{"^tcp", "^tcp,sm", "tcp", "tcp,sm", "all"};
 

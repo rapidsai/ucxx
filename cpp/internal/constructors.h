@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -34,6 +36,17 @@ class Worker;
 namespace detail {
 
 /**
+ * @brief Internal options of `ucxx::Listener`, intended for testing.
+ */
+struct ListenerInternalOptions {
+  uint64_t closeTimeout{10000000000};         ///< `Listener::close()` timeout (ns)
+  uint64_t constructionTimeout{10000000000};  ///< Safety net waiting for construction (ns)
+  std::function<void(std::shared_ptr<Listener>)> beforeReady{};  ///< Before marking ready
+  std::function<void()> onConstructionWait{};  ///< When a request waits for construction
+  std::function<void()> onCloseWait{};         ///< When `close()` waits for the progress thread
+};
+
+/**
  * @brief Internal factory for constructing UCXX objects with non-public constructors.
  *
  * This factory centralizes privileged construction used by builders and internal operations.
@@ -49,8 +62,16 @@ class ConstructorFactory {
     std::shared_ptr<Worker> worker,
     std::string host,
     uint16_t port,
-    ucp_listener_conn_callback_t callback,
-    void* callbackArgs);
+    ListenerConnectionCallbackUserFunction callback,
+    ListenerConnectionCallbackUserData callbackData);
+  // Create a listener with internal options, intended for testing.
+  [[nodiscard]] static std::shared_ptr<Listener> createListener(
+    std::shared_ptr<Worker> worker,
+    std::string host,
+    uint16_t port,
+    ListenerConnectionCallbackUserFunction callback,
+    ListenerConnectionCallbackUserData callbackData,
+    const ListenerInternalOptions& options);
   [[nodiscard]] static std::shared_ptr<RemoteKey> createRemoteKeyFromMemoryHandle(
     std::shared_ptr<MemoryHandle> memoryHandle);
   [[nodiscard]] static std::shared_ptr<RemoteKey> createRemoteKeyFromSerialized(

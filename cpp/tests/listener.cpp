@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -25,6 +26,7 @@
 #include <cuda_runtime_api.h>
 #endif
 
+#include <internal/constructors.h>
 #include <ucxx/api.h>
 
 #include "include/utils.h"
@@ -42,9 +44,23 @@ struct ListenerContainer {
 
 typedef std::shared_ptr<ListenerContainer> ListenerContainerPtr;
 
-static void listenerCallback(ucp_conn_request_h connRequest, void* arg)
+/**
+ * Create non-owning listener callback data.
+ *
+ * The containers passed to listener callbacks own the listener, owning them in the
+ * callback data would create a reference cycle.
+ */
+template <typename T>
+static ucxx::ListenerConnectionCallbackUserData nonOwning(T* ptr)
 {
-  ListenerContainer* listenerContainer = reinterpret_cast<ListenerContainer*>(arg);
+  return std::shared_ptr<void>(std::shared_ptr<void>{}, ptr);
+}
+
+static void listenerCallback(std::shared_ptr<ucxx::Listener> listener,
+                             ucp_conn_request_h connRequest,
+                             std::shared_ptr<void> arg)
+{
+  ListenerContainer* listenerContainer = reinterpret_cast<ListenerContainer*>(arg.get());
   ucp_conn_request_attr_t attr{};
   attr.field_mask = UCP_CONN_REQUEST_ATTR_FIELD_CLIENT_ADDR;
 
@@ -53,7 +69,7 @@ static void listenerCallback(ucp_conn_request_h connRequest, void* arg)
     return;
   }
 
-  listenerContainer->endpoint = listenerContainer->listener->endpointBuilder(connRequest)
+  listenerContainer->endpoint = listener->endpointBuilder(connRequest)
                                   .endpointErrorHandling(listenerContainer->endpointErrorHandling)
                                   .build();
 }
@@ -86,7 +102,8 @@ class ListenerTest : public ListenerTestBase,
 
   virtual std::shared_ptr<ucxx::Listener> buildListener(ListenerContainerPtr listenerContainer)
   {
-    auto listener = _worker->listenerBuilder(0, listenerCallback, listenerContainer.get()).build();
+    auto listener =
+      _worker->listenerBuilder(0, listenerCallback, nonOwning(listenerContainer.get())).build();
     listenerContainer->listener = listener;
     return listener;
   }
@@ -105,7 +122,7 @@ class ListenerPortTest : public ListenerTestBase,
   virtual std::shared_ptr<ucxx::Listener> buildListener(ListenerContainerPtr listenerContainer)
   {
     auto listener =
-      _worker->listenerBuilder(_port, listenerCallback, listenerContainer.get()).build();
+      _worker->listenerBuilder(_port, listenerCallback, nonOwning(listenerContainer.get())).build();
     listenerContainer->listener = listener;
     return listener;
   }
@@ -398,7 +415,8 @@ class ListenerCudaCloseAfterSendTest : public ::testing::Test {
     _listenerContainer->worker                = _serverWorker;
     _listenerContainer->endpointErrorHandling = true;
     _listener =
-      _serverWorker->listenerBuilder(0, listenerCallback, _listenerContainer.get()).build();
+      _serverWorker->listenerBuilder(0, listenerCallback, nonOwning(_listenerContainer.get()))
+        .build();
     _listenerContainer->listener = _listener;
 
     _client = _clientWorker->endpointBuilder("127.0.0.1", _listener->getPort())
@@ -625,7 +643,7 @@ TEST_F(ListenerCudaCloseAfterSendTest, TagUnexpectedMessageConfirmsBeforeSenderC
 TEST_F(ListenerHostTest, BindToHost)
 {
   auto listenerContainer = createListenerContainer();
-  auto listener          = _worker->listenerBuilder(0, listenerCallback, listenerContainer.get())
+  auto listener = _worker->listenerBuilder(0, listenerCallback, nonOwning(listenerContainer.get()))
                     .host("127.0.0.1")
                     .build();
   listenerContainer->listener = listener;
@@ -660,16 +678,18 @@ TEST_F(ListenerHostTest, BindToHost)
 TEST_F(ListenerHostTest, BindToInvalidHost)
 {
   auto listenerContainer = createListenerContainer();
-  EXPECT_THROW(std::ignore = _worker->listenerBuilder(0, listenerCallback, listenerContainer.get())
-                               .host("invalid-address!")
-                               .build(),
-               ucxx::Error);
+  EXPECT_THROW(
+    std::ignore = _worker->listenerBuilder(0, listenerCallback, nonOwning(listenerContainer.get()))
+                    .host("invalid-address!")
+                    .build(),
+    ucxx::Error);
 }
 
 enum class ListenerCloseAction {
   Accept,
   AcceptAndClose,
   Reject,
+  RejectAndThrow,
 };
 
 struct ListenerCloseContainer {
@@ -683,9 +703,12 @@ struct ListenerCloseContainer {
   std::function<void()> onCallbackEnter{};  ///< Called on entry, without holding `mutex`
 };
 
-static void listenerCloseCallback(ucp_conn_request_h connRequest, void* arg)
+static void listenerCloseCallback(std::shared_ptr<ucxx::Listener> listener,
+                                  ucp_conn_request_h connRequest,
+                                  std::shared_ptr<void> arg)
 {
-  auto container = reinterpret_cast<ListenerCloseContainer*>(arg);
+  auto container      = reinterpret_cast<ListenerCloseContainer*>(arg.get());
+  bool throwException = false;
   if (container->onCallbackEnter) {
     container->onCallbackEnter();
   }
@@ -694,21 +717,28 @@ static void listenerCloseCallback(ucp_conn_request_h connRequest, void* arg)
     ++container->callbackCount;
     if (container->listener == nullptr) {
       container->errors.push_back("callback called after the listener was released");
-    } else if (container->action == ListenerCloseAction::Reject) {
-      container->listener->reject(connRequest);
+    } else if (listener != container->listener) {
+      container->errors.push_back("callback called with a different listener");
+    } else if (container->action == ListenerCloseAction::Reject ||
+               container->action == ListenerCloseAction::RejectAndThrow) {
+      listener->reject(connRequest);
+      throwException = container->action == ListenerCloseAction::RejectAndThrow;
     } else {
       try {
         container->endpoints.push_back(
-          container->listener->endpointBuilder(connRequest).endpointErrorHandling(true).build());
+          listener->endpointBuilder(connRequest).endpointErrorHandling(true).build());
       } catch (const ucxx::Error& e) {
         container->errors.push_back(std::string("endpoint creation failed: ") + e.what());
       }
       if (container->action == ListenerCloseAction::AcceptAndClose) {
-        container->listener->close();
+        listener->close();
       }
     }
   }
   container->cv.notify_all();
+  if (throwException) {
+    throw std::runtime_error("listener callback exception");
+  }
 }
 
 class ListenerCloseTest : public ::testing::Test,
@@ -757,7 +787,8 @@ class ListenerCloseTest : public ::testing::Test,
   std::shared_ptr<ucxx::Listener> buildListener()
   {
     std::lock_guard<std::mutex> lock(_container.mutex);
-    _container.listener = _worker->listenerBuilder(0, listenerCloseCallback, &_container).build();
+    _container.listener =
+      _worker->listenerBuilder(0, listenerCloseCallback, nonOwning(&_container)).build();
     return _container.listener;
   }
 
@@ -827,6 +858,103 @@ class ListenerCloseTest : public ::testing::Test,
       }
       return !client->isAlive() || callbackCount() > count;
     });
+  }
+
+  /**
+   * Destroy a listener whose `close()` times out, optionally calling `close()` explicitly
+   * before, then check that it rejects connection requests delivered afterwards.
+   */
+  void destroyAfterCloseTimeout(bool explicitClose)
+  {
+    // A dedicated worker, leaked together with the UCP listener at the end, using TCP only
+    // so that repeated runs do not accumulate leaked shared memory.
+    auto worker = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
+                    .configMap({{"TLS", "tcp"}})
+                    .build()
+                    ->workerBuilder()
+                    .build();
+    worker->startProgressThread(_progressMode == ProgressMode::ThreadPolling);
+
+    // The progress thread is blocked while the listener is destroyed, so `close()` times out
+    // regardless of the timeout value, keep it short to make the test fast.
+    ucxx::detail::ListenerInternalOptions options{};
+    options.closeTimeout = 1000000 /* 1ms */;
+    auto closeWaits      = std::make_shared<std::atomic<size_t>>(0);
+    options.onCloseWait  = [closeWaits]() { ++*closeWaits; };
+    auto listener        = ucxx::detail::ConstructorFactory::createListener(
+      worker, "", 0, listenerCloseCallback, nonOwning(&_container), options);
+    auto port = listener->getPort();
+
+    // Block the progress thread until released.
+    std::mutex mutex{};
+    std::condition_variable cv{};
+    bool blocked = false;
+    bool release = false;
+    std::thread blocker([&]() {
+      std::ignore = worker->registerGenericPre([&]() {
+        std::unique_lock<std::mutex> lock(mutex);
+        blocked = true;
+        cv.notify_all();
+        cv.wait(lock, [&release]() { return release; });
+      });
+    });
+    auto unblock = [&]() {
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+      }
+      cv.notify_all();
+      blocker.join();
+    };
+    bool progressThreadBlocked = false;
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      progressThreadBlocked = cv.wait_for(lock, SafetyTimeout, [&blocked]() { return blocked; });
+    }
+    if (!progressThreadBlocked) {
+      unblock();
+      FAIL() << "The progress thread did not execute the blocking callback";
+    }
+
+    if (explicitClose) {
+      listener->close();
+      EXPECT_FALSE(listener->isClosed());
+      EXPECT_EQ(closeWaits->load(), 1u);
+    }
+
+    // Destroy the listener while `close()` cannot destroy the UCP listener, which remains
+    // alive and keeps listening. After an explicit `close()` timed out, the destructor
+    // does not wait again.
+    std::weak_ptr<ucxx::Listener> weakListener = listener;
+    listener                                   = nullptr;
+    EXPECT_TRUE(weakListener.expired());
+    EXPECT_EQ(closeWaits->load(), 1u);
+
+    // Connect from another worker progressed by this thread, the connection request can
+    // only be delivered to the UCP listener of the destroyed `ucxx::Listener` once the
+    // progress thread is unblocked.
+    auto clientWorker = _context->workerBuilder().build();
+    auto client =
+      clientWorker->endpointBuilder("127.0.0.1", port).endpointErrorHandling(true).build();
+    unblock();
+
+    // The connection request must be rejected without accessing the destroyed listener and
+    // without calling the listener callback.
+    ASSERT_TRUE(loopWithTimeout(SafetyTimeout, [&clientWorker, &client]() {
+      clientWorker->progress();
+      return !client->isAlive();
+    }));
+    EXPECT_THROW(client->raiseOnError(), ucxx::RejectedError);
+    ASSERT_EQ(callbackCount(), 0u);
+    ASSERT_EQ(callbackErrors(), std::vector<std::string>{});
+
+    // The leaked UCP listener keeps its worker alive, intentionally never released. The
+    // leaked objects stay reachable from UCP, so LeakSanitizer does not report them; if it
+    // ever does, suppress the `Listener::CallbackContext` allocation.
+    worker->stopProgressThread();
+    std::weak_ptr<ucxx::Worker> weakWorker = worker;
+    worker                                 = nullptr;
+    EXPECT_FALSE(weakWorker.expired());
   }
 };
 
@@ -1046,6 +1174,153 @@ TEST_P(ListenerCloseTest, CloseFromOtherThreadDuringRejectingCallback)
   ASSERT_EQ(callbackCount(), 1u);
   ASSERT_EQ(callbackErrors(), std::vector<std::string>{});
   ASSERT_EQ(serverEndpointCount(), 0u);
+}
+
+TEST_P(ListenerCloseTest, DestroyAfterCloseTimeout)
+{
+  if (!isProgressThreadMode()) {
+    GTEST_SKIP() << "Without a progress thread `close()` cannot time out";
+  }
+  destroyAfterCloseTimeout(false);
+}
+
+TEST_P(ListenerCloseTest, DestroyAfterExplicitCloseTimeout)
+{
+  if (!isProgressThreadMode()) {
+    GTEST_SKIP() << "Without a progress thread `close()` cannot time out";
+  }
+  destroyAfterCloseTimeout(true);
+}
+
+TEST_P(ListenerCloseTest, CloseReleasesCallbackData)
+{
+  // Callback data owning the accepted endpoint, which owns the listener: a reference cycle
+  // that `close()` must break.
+  struct Accepted {
+    std::mutex mutex{};
+    std::shared_ptr<ucxx::Endpoint> endpoint{nullptr};
+  };
+  auto accepted                        = std::make_shared<Accepted>();
+  std::weak_ptr<Accepted> weakAccepted = accepted;
+  auto listener =
+    _worker
+      ->listenerBuilder(
+        0,
+        [](std::shared_ptr<ucxx::Listener> listener,
+           ucp_conn_request_h connRequest,
+           std::shared_ptr<void> data) {
+          auto endpoint =
+            listener->endpointBuilder(connRequest).endpointErrorHandling(true).build();
+          auto accepted = std::static_pointer_cast<Accepted>(data);
+          std::lock_guard<std::mutex> lock(accepted->mutex);
+          accepted->endpoint = endpoint;
+        },
+        std::move(accepted))
+      .build();
+
+  connect(listener->getPort());
+  std::weak_ptr<ucxx::Endpoint> weakEndpoint;
+  ASSERT_TRUE(loopWithTimeout(SafetyTimeout, [&]() {
+    if (!isProgressThreadMode()) {
+      _worker->progress();
+    }
+    auto accepted = weakAccepted.lock();
+    std::lock_guard<std::mutex> lock(accepted->mutex);
+    weakEndpoint = accepted->endpoint;
+    return accepted->endpoint != nullptr;
+  }));
+
+  std::weak_ptr<ucxx::Listener> weakListener = listener;
+  listener->close();
+  EXPECT_TRUE(weakAccepted.expired());
+  listener = nullptr;
+  EXPECT_TRUE(weakEndpoint.expired());
+  EXPECT_TRUE(weakListener.expired());
+}
+
+TEST_P(ListenerCloseTest, ConnectionRequestDuringConstruction)
+{
+  if (!isProgressThreadMode()) {
+    GTEST_SKIP() << "Without a progress thread connection requests are delivered only by the "
+                    "thread progressing the worker, which cannot be constructing the listener";
+  }
+
+  // Connect from a client worker before the listener is marked ready, until the connection
+  // request delivered by the progress thread waits for construction. The callback receives
+  // the fully constructed listener that is returned.
+  auto clientWorker = _context->workerBuilder().build();
+  std::shared_ptr<ucxx::Endpoint> client{nullptr};
+  auto waiting = std::make_shared<std::atomic<bool>>(false);
+  ucxx::detail::ListenerInternalOptions options{};
+  options.onConstructionWait = [waiting]() { *waiting = true; };
+  options.beforeReady        = [&](std::shared_ptr<ucxx::Listener> listener) {
+    client = clientWorker->endpointBuilder("127.0.0.1", listener->getPort())
+               .endpointErrorHandling(true)
+               .build();
+    EXPECT_TRUE(loopWithTimeout(SafetyTimeout, [&]() {
+      clientWorker->progress();
+      return waiting->load();
+    }));
+  };
+
+  std::mutex mutex{};
+  std::condition_variable cv{};
+  ucxx::Listener* receivedListener{nullptr};
+  std::shared_ptr<ucxx::Endpoint> server{nullptr};
+  auto listener = ucxx::detail::ConstructorFactory::createListener(
+    _worker,
+    "",
+    0,
+    [&](std::shared_ptr<ucxx::Listener> callbackListener,
+        ucp_conn_request_h connRequest,
+        std::shared_ptr<void>) {
+      auto endpoint =
+        callbackListener->endpointBuilder(connRequest).endpointErrorHandling(true).build();
+      std::lock_guard<std::mutex> lock(mutex);
+      receivedListener = callbackListener.get();
+      server           = endpoint;
+      cv.notify_all();
+    },
+    nullptr,
+    options);
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    ASSERT_TRUE(cv.wait_for(lock, SafetyTimeout, [&server]() { return server != nullptr; }));
+    EXPECT_EQ(receivedListener, listener.get());
+  }
+
+  listener->close();
+}
+
+TEST_P(ListenerCloseTest, CallbackException)
+{
+  _container.action = ListenerCloseAction::RejectAndThrow;
+  auto listener     = buildListener();
+
+  // The exception does not propagate into UCP and the request rejected before is not
+  // touched.
+  auto client = connect(listener->getPort());
+  ASSERT_TRUE(waitForCallbacks(1));
+  ASSERT_TRUE(waitForRejectionOrCallback(client, 1));
+  ASSERT_FALSE(client->isAlive());
+  EXPECT_THROW(client->raiseOnError(), ucxx::RejectedError);
+
+  // Later connection requests are still delivered.
+  {
+    std::lock_guard<std::mutex> lock(_container.mutex);
+    _container.action = ListenerCloseAction::Accept;
+  }
+  connect(listener->getPort());
+  ASSERT_TRUE(waitForCallbacks(2));
+  ASSERT_EQ(serverEndpointCount(), 1u);
+  ASSERT_EQ(callbackErrors(), std::vector<std::string>{});
+}
+
+TEST_P(ListenerCloseTest, NullCallback)
+{
+  // A listener requires a callback.
+  EXPECT_THROW(std::ignore = _worker->listenerBuilder(0, nullptr, nullptr).build(),
+               ucxx::InvalidParamError);
 }
 
 INSTANTIATE_TEST_SUITE_P(ProgressModes,
