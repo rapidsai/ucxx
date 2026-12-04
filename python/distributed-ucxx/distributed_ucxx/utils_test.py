@@ -18,7 +18,10 @@ from distributed.utils_test import (  # noqa: F401
 )
 
 import ucxx
-from ucxx._lib_async.utils_test import ucxx_retain_cuda_primary_context  # noqa: F401
+from ucxx._lib_async.utils_test import (  # noqa: F401
+    release_captured_log_exceptions,
+    ucxx_retain_cuda_primary_context,
+)
 
 try:
     from pytest_timeout import is_debugging
@@ -85,6 +88,10 @@ def ucxx_loop(request):
 
     with check_thread_leak():
         yield loop
+        # Exceptions logged during the test (e.g., `CancelledError` of a connection
+        # attempt during shutdown) are kept by pytest until after teardown, and their
+        # tracebacks may reference the `ApplicationContext`.
+        release_captured_log_exceptions(request.node)
         if ignore_alive_references:
             try:
                 ucxx.reset()

@@ -1805,6 +1805,20 @@ cdef void _listener_callback(
         listener = None
 
         cb_data['cb_func'](*cb_args, **cb_data['cb_kwargs'])
+    except (
+        UCXCanceledError,
+        UCXConnectionResetError,
+        UCXNotConnectedError,
+        UCXUnreachableError,
+    ) as e:
+        # The client disconnected before its connection request was accepted. Log at
+        # debug level, which doesn't create a log record unless enabled. Creating one in
+        # this thread, not created by Python, registers a `threading._DummyThread` that
+        # is only removed when the thread exits (never before Python 3.13), which leak
+        # checks such as `distributed.utils_test.check_thread_leak()` report as leaked.
+        # Thus, those checks still fail with debug logging enabled (e.g.,
+        # `UCXPY_LOG_LEVEL=DEBUG`), and when logging unexpected errors below.
+        logger.debug(f"{type(e)} when calling listener callback: {e}")
     except Exception as e:
         logger.error(f"{type(e)} when calling listener callback: {e}")
 

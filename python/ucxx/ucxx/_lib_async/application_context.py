@@ -236,6 +236,10 @@ class ApplicationContext:
         """
         if self.notifier_thread_q and self.notifier_thread:
             self.notifier_thread_q.put("shutdown")
+            # Wake the notifier thread up, otherwise it only checks the queue once
+            # `wait_request_notifier()` times out, blocking this call (often in the
+            # event loop) for up to the notifier period.
+            self.worker.stop_request_notifier_thread()
             while True:
                 # Having a timeout is required. During the notifier thread shutdown
                 # it may require the GIL, which will cause a deadlock with the `join()`

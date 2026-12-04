@@ -506,6 +506,16 @@ class UCXX(Comm):
         except ucxx.exceptions.UCXError:
             self.abort()
             raise CommClosedError("While writing, the connection was closed")
+        except BaseException:
+            # Some other "low-level" exception, e.g., `asyncio.CancelledError`.
+            # We do not know what (if anything) was written to the peer, thus
+            # the only safe thing to do is to abort, matching `read()` and
+            # Distributed's TCP comm. Not aborting leaves the endpoint open
+            # for as long as anything references the comm, e.g., the traceback
+            # of the exception that `log_errors` logs and logging handlers
+            # (such as pytest's log capture) retain.
+            self.abort()
+            raise
 
     @log_errors
     async def read(self, deserializers=("cuda", "dask", "pickle", "error")):
@@ -617,8 +627,11 @@ class UCXX(Comm):
                     # UCX will sometimes raise a `Input/output` error,
                     # which we can ignore.
                     pass
-                self.abort()
-                self._ep = None
+                finally:
+                    # Abort also if sending the close message is interrupted,
+                    # e.g., by `asyncio.CancelledError`, otherwise the endpoint
+                    # remains open, see `write()`.
+                    self.abort()
 
     def abort(self):
         self._closed = True

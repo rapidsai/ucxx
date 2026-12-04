@@ -60,15 +60,16 @@ async def get_comm_pair(
 
 
 class PausedFrameSend:
-    def __init__(self, ep):
+    def __init__(self, ep, pause_at=3):
         self.ep = ep
+        self.pause_at = pause_at
         self.calls = 0
         self.frame_started = asyncio.Event()
         self.release_frame = asyncio.Event()
 
     async def send(self, buffer):
         self.calls += 1
-        if self.calls == 3:
+        if self.calls == self.pause_at:
             self.frame_started.set()
             await self.release_frame.wait()
         return await self.ep.send(buffer)
@@ -146,6 +147,58 @@ async def test_cancel_pending_close_leaves_comm_usable(ucxx_loop):
     finally:
         paused_ep.release_frame.set()
         await asyncio.gather(write_task, return_exceptions=True)
+        writer.abort()
+        reader.abort()
+
+
+@gen_test()
+async def test_cancelled_write_aborts_comm(ucxx_loop):
+    """A write cancelled while sending frames must abort the comm.
+
+    The peer may have received only part of the message, thus the comm cannot be
+    reused. Not aborting also leaves the endpoint open for as long as anything
+    references the comm, e.g., the traceback of the `CancelledError` logged by
+    `log_errors` and retained by pytest's log capture, causing `ucxx.reset()` to
+    fail during teardown of `ucxx_loop`.
+    """
+    writer, reader = await get_comm_pair()
+    paused_ep = PausedFrameSend(writer.ep)
+    writer._ep = paused_ep
+    write_task = asyncio.create_task(writer.write({"op": "ping"}))
+    try:
+        await asyncio.wait_for(paused_ep.frame_started.wait(), 5)
+        write_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await write_task
+        assert writer.closed()
+        assert writer._ep is None
+    finally:
+        paused_ep.release_frame.set()
+        await asyncio.gather(write_task, return_exceptions=True)
+        writer.abort()
+        reader.abort()
+
+
+@gen_test()
+async def test_cancelled_close_aborts_comm(ucxx_loop):
+    """A close cancelled while sending the close message must abort the comm.
+
+    See `test_cancelled_write_aborts_comm`.
+    """
+    writer, reader = await get_comm_pair()
+    paused_ep = PausedFrameSend(writer.ep, pause_at=1)
+    writer._ep = paused_ep
+    close_task = asyncio.create_task(writer.close())
+    try:
+        await asyncio.wait_for(paused_ep.frame_started.wait(), 5)
+        close_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await close_task
+        assert writer.closed()
+        assert writer._ep is None
+    finally:
+        paused_ep.release_frame.set()
+        await asyncio.gather(close_task, return_exceptions=True)
         writer.abort()
         reader.abort()
 
