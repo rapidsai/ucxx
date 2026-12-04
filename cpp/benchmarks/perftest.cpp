@@ -146,7 +146,6 @@ class ListenerContext {
  private:
   std::shared_ptr<ucxx::Worker> _worker{nullptr};
   std::shared_ptr<ucxx::Endpoint> _endpoint{nullptr};
-  std::shared_ptr<ucxx::Listener> _listener{nullptr};
   std::atomic<bool> _isAvailable{true};
   bool _endpointErrorHandling{false};
 
@@ -157,10 +156,6 @@ class ListenerContext {
   }
 
   ~ListenerContext() { releaseEndpoint(); }
-
-  void setListener(std::shared_ptr<ucxx::Listener> listener) { _listener = listener; }
-
-  std::shared_ptr<ucxx::Listener> getListener() { return _listener; }
 
   std::shared_ptr<ucxx::Endpoint> getEndpoint() { return _endpoint; }
 
@@ -176,18 +171,20 @@ class ListenerContext {
    *
    * Associates a new endpoint with the listener context using the provided UCX connection request.
    *
+   * @param listener The listener that received the connection request.
    * @param connRequest The UCX connection request handle.
    *
    * @throws std::runtime_error if an endpoint is already present.
    */
-  void createEndpointFromConnRequest(ucp_conn_request_h connRequest)
+  void createEndpointFromConnRequest(std::shared_ptr<ucxx::Listener> listener,
+                                     ucp_conn_request_h connRequest)
   {
     if (!isAvailable()) {
       throw std::runtime_error("Listener context already has an endpoint");
     }
 
     _endpoint =
-      _listener->endpointBuilder(connRequest).endpointErrorHandling(_endpointErrorHandling).build();
+      listener->endpointBuilder(connRequest).endpointErrorHandling(_endpointErrorHandling).build();
     _isAvailable = false;
   }
 
@@ -209,15 +206,17 @@ class ListenerContext {
  * creates an endpoint for the new connection; otherwise, rejects the request and notifies that
  * only one client at a time is supported.
  *
+ * @param listener The listener that received the connection request.
  * @param connRequest The UCX connection request handle.
- * @param arg Pointer to the ListenerContext managing listener state.
+ * @param listenerContext The ListenerContext managing listener state.
  */
-static void listenerCallback(ucp_conn_request_h connRequest, void* arg)
+static void listenerCallback(std::shared_ptr<ucxx::Listener> listener,
+                             ucp_conn_request_h connRequest,
+                             ListenerContext* listenerContext)
 {
   char ipString[INET6_ADDRSTRLEN];
   char portString[INET6_ADDRSTRLEN];
   ucp_conn_request_attr_t attr{};
-  ListenerContext* listenerContext = reinterpret_cast<ListenerContext*>(arg);
 
   attr.field_mask = UCP_CONN_REQUEST_ATTR_FIELD_CLIENT_ADDR;
   ucxx::utils::ucsErrorThrow(ucp_conn_request_query(connRequest, &attr));
@@ -226,15 +225,14 @@ static void listenerCallback(ucp_conn_request_h connRequest, void* arg)
   std::cout << "Accepted connection from " << ipString << ":" << portString << std::endl;
 
   if (listenerContext->isAvailable()) {
-    listenerContext->createEndpointFromConnRequest(connRequest);
+    listenerContext->createEndpointFromConnRequest(listener, connRequest);
   } else {
     // The server is already handling a connection request from a client,
     // reject this new one
     std::cout << "Rejecting a connection request from " << ipString << ":" << portString << "."
               << std::endl
               << "Only one client at a time is supported." << std::endl;
-    ucxx::utils::ucsErrorThrow(
-      ucp_listener_reject(listenerContext->getListener()->getHandle(), connRequest));
+    listener->reject(connRequest);
   }
 }
 
@@ -1205,10 +1203,18 @@ class Application {
       _listenerContext =
         std::make_unique<ListenerContext>(_worker, _appContext.endpointErrorHandling);
       _listener = UCXX_EXIT_ON_ERROR(
-        _worker->listenerBuilder(_appContext.listenerPort, listenerCallback, _listenerContext.get())
+        // `_listenerContext` outlives the listener, capture a non-owning pointer. The callback
+        // receives the listener, it may be called before `build()` returns.
+        _worker
+          ->listenerBuilder(
+            _appContext.listenerPort,
+            [listenerContext = _listenerContext.get()](std::shared_ptr<ucxx::Listener> listener,
+                                                       ucp_conn_request_h connRequest,
+                                                       ucxx::ListenerConnectionCallbackUserData) {
+              listenerCallback(listener, connRequest, listenerContext);
+            })
           .build(),
         "Listener creation");
-      _listenerContext->setListener(_listener);
     }
 
     // Initialize worker progress

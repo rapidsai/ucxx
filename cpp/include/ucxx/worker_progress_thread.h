@@ -1,5 +1,5 @@
 /**
- * SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES.
+ * SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #pragma once
@@ -12,6 +12,7 @@
 #include <thread>
 
 #include <ucxx/delayed_submission.h>
+#include <ucxx/typedefs.h>
 
 namespace ucxx {
 
@@ -21,22 +22,6 @@ namespace ucxx {
  * A user-defined function signaling worker to wake the progress event.
  */
 typedef std::function<void(void)> SignalWorkerFunction;
-
-/**
- * @brief A user-defined function to execute at the start of the progress thread.
- *
- * A user-defined function to execute at the start of the progress thread, used for example
- * to ensure resources are properly set for the thread, such as a CUDA context.
- */
-typedef std::function<void(void*)> ProgressThreadStartCallback;
-
-/**
- * @brief Data for the user-defined function provided to progress thread start callback.
- *
- * Data passed to the user-defined function provided to the callback executed when the
- * progress thread starts, which the custom user-defined function may act upon.
- */
-typedef void* ProgressThreadStartCallbackArg;
 
 /**
  * @brief A thread to progress a `ucxx::Worker`.
@@ -79,10 +64,6 @@ class WorkerProgressThread {
   SignalWorkerFunction _signalWorkerFunction{
     nullptr};  ///< Function signaling worker to wake the progress event (when _pollingMode is
                ///< `false`)
-  ProgressThreadStartCallback _startCallback{
-    nullptr};  ///< Callback to execute at start of the progress thread
-  ProgressThreadStartCallbackArg _startCallbackArg{
-    nullptr};  ///< Argument to pass to start callback
   std::shared_ptr<DelayedSubmissionCollection> _delayedSubmissionCollection{
     nullptr};  ///< Collection of enqueued delayed submissions
 
@@ -90,9 +71,10 @@ class WorkerProgressThread {
    * @brief The function executed in the new thread.
    *
    * This function ensures the `startCallback` is executed once at the start of the thread,
-   * subsequently starting a continuous loop that processes any delayed submission requests
-   * that are pending in the `delayedSubmissionCollection` followed by the execution of the
-   * `progressFunction`, the loop repeats until `stop` is set.
+   * releasing it and its data right after, subsequently starting a continuous loop that
+   * processes any delayed submission requests that are pending in the
+   * `delayedSubmissionCollection` followed by the execution of the `progressFunction`, the
+   * loop repeats until `stop` is set.
    *
    * @param[in] progressFunction            user-defined progress function implementation.
    * @param[in] stop                        reference to the stop signal causing the
@@ -103,7 +85,7 @@ class WorkerProgressThread {
    *                                        the progress loop starts.
    * @param[in] startCallback               user-defined callback function to be executed
    *                                        at the start of the progress thread.
-   * @param[in] startCallbackArg            an argument to be passed to the start callback.
+   * @param[in] startCallbackData           data to be passed to the start callback.
    * @param[in] delayedSubmissionCollection collection of delayed submissions to be
    *                                        processed during progress.
    */
@@ -111,8 +93,8 @@ class WorkerProgressThread {
     std::function<bool(void)> progressFunction,
     std::shared_ptr<std::atomic<bool>> stop,
     std::function<void(void)> setThreadId,
-    ProgressThreadStartCallback startCallback,
-    ProgressThreadStartCallbackArg startCallbackArg,
+    ProgressThreadStartCallbackUserFunction startCallback,
+    ProgressThreadStartCallbackUserData startCallbackData,
     std::shared_ptr<DelayedSubmissionCollection> delayedSubmissionCollection);
 
  public:
@@ -174,7 +156,7 @@ class WorkerProgressThread {
    *                                        the progress loop starts.
    * @param[in] startCallback               user-defined callback function to be executed
    *                                        at the start of the progress thread.
-   * @param[in] startCallbackArg            an argument to be passed to the start callback.
+   * @param[in] startCallbackData           data to be passed to the start callback.
    * @param[in] delayedSubmissionCollection collection of delayed submissions to be
    *                                        processed during progress.
    */
@@ -182,8 +164,8 @@ class WorkerProgressThread {
                        std::function<bool(void)> progressFunction,
                        std::function<void(void)> signalWorkerFunction,
                        std::function<void(void)> setThreadId,
-                       ProgressThreadStartCallback startCallback,
-                       ProgressThreadStartCallbackArg startCallbackArg,
+                       ProgressThreadStartCallbackUserFunction startCallback,
+                       ProgressThreadStartCallbackUserData startCallbackData,
                        std::shared_ptr<DelayedSubmissionCollection> delayedSubmissionCollection);
 
   /**

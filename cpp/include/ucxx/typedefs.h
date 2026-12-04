@@ -121,6 +121,57 @@ typedef RequestCallbackUserFunction EndpointCloseCallbackUserFunction;
 typedef RequestCallbackUserData EndpointCloseCallbackUserData;
 
 /**
+ * @brief A user-defined function to execute at the start of the progress thread.
+ *
+ * A user-defined function to execute at the start of the progress thread, used for example
+ * to ensure resources are properly set for the thread, such as a CUDA context.
+ */
+typedef std::function<void(std::shared_ptr<void>)> ProgressThreadStartCallbackUserFunction;
+
+/**
+ * @brief Data for the user-defined function provided to the progress thread start callback.
+ *
+ * Data passed to the user-defined function provided to the callback executed when the
+ * progress thread starts, which the custom user-defined function may act upon. The worker
+ * keeps it alive until it is replaced or the worker is destroyed.
+ */
+typedef std::shared_ptr<void> ProgressThreadStartCallbackUserData;
+
+class Listener;
+
+/**
+ * @brief A user-defined function to execute upon a listener connection request.
+ *
+ * A user-defined function to execute when a `ucxx::Listener` receives a connection
+ * request, which it must either accept, e.g., by creating an endpoint with
+ * `ucxx::Listener::endpointBuilder()`, or reject with `ucxx::Listener::reject()`. It
+ * receives the listener, fully constructed even if the request arrives before the
+ * listener is returned to its creator, do not capture the listener in the function or its
+ * data. The listener keeps them alive until `ucxx::Listener::close()` destroyed the UCP
+ * listener, including endpoints created from it that the data owns.
+ *
+ * The function must not throw. An exception escaping it is caught and logged, and the
+ * connection request is left as is, since it may have been accepted or rejected already.
+ */
+typedef std::function<void(std::shared_ptr<Listener>, ucp_conn_request_h, std::shared_ptr<void>)>
+  ListenerConnectionCallbackUserFunction;
+
+/**
+ * @brief Data for the user-defined function provided to the listener connection callback.
+ *
+ * Data passed to the user-defined function provided to the listener connection callback,
+ * which the custom user-defined function may act upon.
+ *
+ * If the data, or anything the function captures, owns the listener, directly or through
+ * an object that owns it (e.g., a context holding the listener), it forms a reference
+ * cycle: the listener is never destroyed, so its destructor cannot break the cycle. Such
+ * users must either call `ucxx::Listener::close()` explicitly, which releases the
+ * function and its data, or hold only weak references, e.g., capture a `std::weak_ptr`
+ * and reject connection requests once it expired.
+ */
+typedef std::shared_ptr<void> ListenerConnectionCallbackUserData;
+
+/**
  * @brief Custom Active Message allocator type.
  *
  * Type for a custom Active Message allocator that can be registered by a user so that the

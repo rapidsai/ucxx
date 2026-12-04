@@ -20,7 +20,7 @@ enum class ProgressMode {
   ThreadBlocking,
 };
 
-void createCudaContextCallback(void* callbackArg);
+void createCudaContextCallback(std::shared_ptr<void> callbackData);
 
 template <typename RequestType>
 inline void waitRequests(std::shared_ptr<ucxx::Worker> worker,

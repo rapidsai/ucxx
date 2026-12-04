@@ -7,7 +7,7 @@
 
 #include "include/utils.h"
 
-void createCudaContextCallback(void* callbackArg)
+void createCudaContextCallback(std::shared_ptr<void> callbackData)
 {
   // Force CUDA context creation
   cudaFree(0);

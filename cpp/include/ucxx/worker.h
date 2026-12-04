@@ -75,10 +75,10 @@ class Worker : public Component {
   std::atomic<bool> _progressThreadRunning{false};      ///< Whether the progress thread is running
   std::atomic<bool> _progressThreadPollingMode{false};  ///< Whether the progress thread polls
   std::atomic<std::thread::id> _progressThreadId{std::thread::id()};  ///< The progress thread ID
-  std::function<void(void*)> _progressThreadStartCallback{
+  ProgressThreadStartCallbackUserFunction _progressThreadStartCallback{
     nullptr};  ///< The callback function to execute at progress thread start
-  void* _progressThreadStartCallbackArg{
-    nullptr};  ///< The argument to be passed to the progress thread start callback
+  ProgressThreadStartCallbackUserData _progressThreadStartCallbackData{
+    nullptr};  ///< The data to be passed to the progress thread start callback
   std::shared_ptr<DelayedSubmissionCollection> _delayedSubmissionCollection{
     nullptr};  ///< Collection of enqueued delayed submissions
 
@@ -623,10 +623,14 @@ class Worker : public Component {
    * can be used to initialize any resources that are required to be available on the thread
    * the worker will be progressed from, such as a CUDA context.
    *
-   * @param[in] callback function to execute during progress thread start
-   * @param[in] callbackArg argument to be passed to the callback function
+   * The callback and its data are kept until replaced or the worker is destroyed, and apply
+   * to progress threads started afterwards.
+   *
+   * @param[in] callback function to execute during progress thread start.
+   * @param[in] callbackData data to be passed to the callback function.
    */
-  void setProgressThreadStartCallback(std::function<void(void*)> callback, void* callbackArg);
+  void setProgressThreadStartCallback(ProgressThreadStartCallbackUserFunction callback,
+                                      ProgressThreadStartCallbackUserData callbackData = nullptr);
 
   /**
    * @brief Start the progress thread.
@@ -854,13 +858,16 @@ class Worker : public Component {
    * implicit conversion starts a listener on this worker.
    *
    * @param[in] port port number where to listen at.
-   * @param[in] callback callback to handle each incoming connection.
-   * @param[in] callbackArgs pointer to argument to pass to the callback.
+   * @param[in] callback callback to handle each incoming connection, must not be empty.
+   * @param[in] callbackData data to pass to the callback, see
+   *                         `ucxx::ListenerConnectionCallbackUserData` for ownership
+   *                         cycles with the listener.
    * @returns Builder to create the listener.
    */
-  [[nodiscard]] ListenerBuilder listenerBuilder(uint16_t port,
-                                                ucp_listener_conn_callback_t callback,
-                                                void* callbackArgs);
+  [[nodiscard]] ListenerBuilder listenerBuilder(
+    uint16_t port,
+    ListenerConnectionCallbackUserFunction callback,
+    ListenerConnectionCallbackUserData callbackData = nullptr);
 
   /**
    * @brief Register allocator for active messages.
