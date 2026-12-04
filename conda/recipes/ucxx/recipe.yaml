@@ -134,7 +134,7 @@ outputs:
         - python
         - if: not no_libucx
           then:
-            - ucx >=${{ ucx_min }},<${{ ucx_max }},!=1.22.0
+            - ucx >=${{ ucx_min }},<${{ ucx_max }},!=1.22.*
         - ${{ pin_compatible("cuda-version", upper_bound="x", lower_bound="x") }}
         - libucxx =${{ version }}
       run_constraints:
