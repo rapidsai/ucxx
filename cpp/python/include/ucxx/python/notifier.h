@@ -125,10 +125,19 @@ class Notifier : public ::ucxx::Notifier {
    * timeout in nanoseconds to unblock after a that period if no event has occurred. A
    * period of zero means this call will never unblock until an event occurs.
    *
+   * Each stop request (`stopRequestNotifierThread()`) ends a single wait with
+   * `RequestNotifierWaitState::Shutdown`. A stop request that arrives while no wait is in
+   * progress ends the next wait. If futures are also scheduled for notification when a
+   * wait in progress is woken up by a stop request, it returns `Ready` instead, and the
+   * stop request ends the next wait.
+   *
    * @warning Be cautious using a period of zero, if no event ever occurs it will be
    * impossible to continue the thread.
    *
    * @param[in] period the time in nanoseconds to wait for an event before unblocking.
+   *
+   * @returns `Ready` if futures are scheduled for notification, `Shutdown` if a stop
+   *          request ended the wait, or `Timeout` if the period elapsed without events.
    */
   [[nodiscard]] RequestNotifierWaitState waitRequestNotifier(uint64_t period) override;
 
