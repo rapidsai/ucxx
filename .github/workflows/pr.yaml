@@ -46,6 +46,11 @@ jobs:
     uses: rapidsai/shared-workflows/.github/workflows/checks.yaml@release/26.12
     with:
       enable_check_generated_files: false
+      # VERSION and RAPIDS_VERSION follow the UCXX tree in openucx/ucx (see
+      # ci/README.md), not the releases and tags of this repository: updating
+      # them is expected, and they need not match the latest tag.
+      enable_check_version_files_changed: false
+      enable_check_version_against_tag: false
       # No build seeds this cache on this branch. PR merge refs should not create
       # duplicate archives that are inaccessible to other PRs.
       pre-commit-cache-read-only: true
