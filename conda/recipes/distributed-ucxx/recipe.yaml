@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+
+# distributed-ucxx of the rapidsai/ucxx release branch matching the UCXX tree
+# in openucx/ucx (UCXX_DISTRIBUTED_DIR), depending on the ucxx package built
+# from that tree. Built by ci/build_python_distributed.sh. Mirrors the
+# distributed-ucxx output of conda/recipes/ucxx of that branch, which can't
+# be used: it is part of the recipe of ucxx, and pins it to its own build.
+
+context:
+  version: ${{ env.get("UCXX_PACKAGE_VERSION") }}
+  datetime_string: '${{ env.get("RAPIDS_DATETIME_STRING") }}'
+  head_rev: '${{ env.get("UCXX_DISTRIBUTED_HEAD_REV") }}'
+  rapids_version: '${{ env.get("RAPIDS_PACKAGE_DEPENDENCY") }}'
+  ucxx_version: '${{ env.get("UCXX_UCXX_DEPENDENCY") }}'
+
+package:
+  name: distributed-ucxx
+  version: ${{ version }}
+
+source:
+  path: ${{ env.get("UCXX_DISTRIBUTED_DIR") }}
+
+build:
+  noarch: python
+  string: ${{ datetime_string }}_${{ head_rev }}_h${{ hash }}
+  script:
+    content: ./build.sh distributed_ucxx
+    env:
+      RAPIDS_CUDA_VERSION: ${{ env.get("RAPIDS_CUDA_VERSION") }}
+
+requirements:
+  host:
+    - pip
+    - python >=3.12
+    - rapids-build-backend >=0.4.0,<0.5.0
+    - setuptools>=77.0.0
+    - wheel
+  run:
+    - python
+    - pyyaml >=6
+    - rapids-dask-dependency ${{ rapids_version }}
+    - ucxx ${{ ucxx_version }}
+
+tests:
+  - python:
+      imports:
+        - distributed_ucxx
+      pip_check: false
+
+about:
+  homepage: https://github.com/rapidsai/ucxx
+  license: BSD-3-Clause
+  summary: UCX communication module for Dask Distributed
