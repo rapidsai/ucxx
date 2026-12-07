@@ -1,16 +1,12 @@
 #!/bin/bash
-# SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION.
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
+
+# Runs ci/build_wheel_distributed_ucxx.sh of the rapidsai/ucxx release branch, see
+# ci/README.md. The workflow sources this script, so that one is sourced as
+# well: the RAPIDS_PACKAGE_NAME it exports has to reach the workflow.
 
 set -euo pipefail
 
-source rapids-init-pip
-
-package_dir="python/distributed-ucxx"
-
-./ci/build_wheel.sh distributed-ucxx "${package_dir}"
-cp "${package_dir}/dist"/* "${RAPIDS_WHEEL_BLD_OUTPUT_DIR}/"
-./ci/validate_wheel.sh "${package_dir}" "${RAPIDS_WHEEL_BLD_OUTPUT_DIR}"
-
-RAPIDS_PACKAGE_NAME="$(rapids-artifact-name wheel_python distributed-ucxx ucxx --pure --cuda "${RAPIDS_CUDA_VERSION}" --arch any)"
-export RAPIDS_PACKAGE_NAME
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/ucxx_distributed.sh"
+source ./ci/build_wheel_distributed_ucxx.sh
