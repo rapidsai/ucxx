@@ -542,6 +542,57 @@ TEST(EndpointInflightRequestsTest, CompletedRequestsAreNotLeftInflight)
   EXPECT_EQ(leftInflight, 0);
 }
 
+// A request canceled with the non-blocking
+// `Endpoint::cancelInflightRequests()` that completes later must not stay referenced by
+// the endpoint until `getCancelingSize()` is called.
+TEST(EndpointInflightRequestsTest, CanceledRequestIsReleasedOnCompletion)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
+  auto worker  = ucxx::workerBuilder(context).build();
+  auto ep      = worker->endpointBuilder(worker->addressBuilder().build()).build();
+  worker->startProgressThread(true);
+
+  // Keep the progress thread busy, so the cancelation that `Request::cancel()` schedules on
+  // it runs only after `cancelInflightRequests()` returned with the request in progress.
+  std::atomic<bool> progressThreadBlocked{false};
+  std::atomic<bool> releaseProgressThread{false};
+  std::thread blocker([&worker, &progressThreadBlocked, &releaseProgressThread]() {
+    std::ignore = worker->registerGenericPre([&progressThreadBlocked, &releaseProgressThread]() {
+      progressThreadBlocked.store(true);
+      while (!releaseProgressThread.load()) {
+        std::this_thread::yield();
+      }
+    });
+  });
+  while (!progressThreadBlocked.load()) {
+    std::this_thread::yield();
+  }
+
+  int recvBuffer{0};
+  auto recv =
+    ep->tagRecvBuilder(&recvBuffer, sizeof(recvBuffer), ucxx::Tag{0}, ucxx::TagMaskFull).build();
+  std::weak_ptr<ucxx::Request> weakRecv = recv;
+
+  EXPECT_EQ(ep->cancelInflightRequests(), 1);
+  EXPECT_EQ(recv->getStatus(), UCS_INPROGRESS);
+
+  releaseProgressThread.store(true);
+  blocker.join();
+  while (!recv->isCompleted()) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(recv->getStatus(), UCS_ERR_CANCELED);
+
+  // Ensure the progress thread released its references to the request.
+  ASSERT_TRUE(worker->registerGenericPre([]() {}));
+  ASSERT_TRUE(worker->registerGenericPost([]() {}));
+
+  recv.reset();
+  EXPECT_TRUE(weakRecv.expired());
+
+  worker->stopProgressThread();
+}
+
 TEST_P(RequestTest, ProgressAm)
 {
   if (_progressMode == ProgressMode::Wait) {
