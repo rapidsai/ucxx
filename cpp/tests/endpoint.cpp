@@ -389,4 +389,78 @@ TEST(EndpointCloseProgressThreadTest, CloseRequestCanceledBeforeSubmissionStillC
   worker->stopProgressThread();
 }
 
+TEST_F(EndpointTest, ForceCloseRequestDoesNotWaitForPeer)
+{
+  std::shared_ptr<ucxx::Endpoint> serverEndpoint{nullptr};
+  auto listener = _remoteWorker
+                    ->listenerBuilder(
+                      0,
+                      [](std::shared_ptr<ucxx::Listener> listener,
+                         ucp_conn_request_h connRequest,
+                         std::shared_ptr<void> arg) {
+                        *static_cast<std::shared_ptr<ucxx::Endpoint>*>(arg.get()) =
+                          listener->endpointBuilder(connRequest).build();
+                      },
+                      std::shared_ptr<void>(std::shared_ptr<void>{}, &serverEndpoint))
+                    .build();
+  auto endpoint = _worker->endpointBuilder("127.0.0.1", listener->getPort()).build();
+  ASSERT_TRUE(loopWithTimeout(std::chrono::seconds(5), [this, &serverEndpoint]() {
+    _worker->progress();
+    _remoteWorker->progress();
+    return serverEndpoint != nullptr;
+  }));
+  std::vector<int> sendBuffer{123};
+  std::vector<int> recvBuffer(1);
+  std::vector<std::shared_ptr<ucxx::Request>> requests{
+    endpoint->tagSendBuilder(sendBuffer.data(), sendBuffer.size() * sizeof(int), ucxx::Tag{0})
+      .build(),
+    serverEndpoint
+      ->tagRecvBuilder(
+        recvBuffer.data(), recvBuffer.size() * sizeof(int), ucxx::Tag{0}, ucxx::TagMaskFull)
+      .build()};
+  ASSERT_TRUE(loopWithTimeout(std::chrono::seconds(5), [this, &requests]() {
+    _worker->progress();
+    _remoteWorker->progress();
+    return requests[0]->isCompleted() && requests[1]->isCompleted();
+  }));
+
+  // The peer is not progressed anymore: a flush-mode close waits for its disconnect, a
+  // forced close completes without it, showing `UCP_EP_CLOSE_FLAG_FORCE` reached UCP.
+  auto closeRequest =
+    ucxx::requestEndpointCloseBuilder(endpoint, ucxx::data::EndpointClose(true)).build();
+  ASSERT_NE(closeRequest, nullptr);
+  EXPECT_TRUE(loopWithTimeout(std::chrono::seconds(2), [this, &closeRequest]() {
+    _worker->progress();
+    return closeRequest->isCompleted();
+  }));
+  EXPECT_EQ(closeRequest->getStatus(), UCS_OK);
+  EXPECT_EQ(endpoint->getHandle(), nullptr);
+
+  // Let the peer complete its side before tearing down.
+  std::ignore = loopWithTimeout(std::chrono::seconds(5), [this, &closeRequest]() {
+    _worker->progress();
+    _remoteWorker->progress();
+    return closeRequest->isCompleted();
+  });
+}
+
+TEST_F(EndpointTest, ForceCloseRequestWithoutErrorHandlingFlushes)
+{
+  auto endpoint = _worker->endpointBuilder(_worker->addressBuilder().build())
+                    .endpointErrorHandling(false)
+                    .build();
+
+  // UCP rejects a forced close of an endpoint without error handling, the close must
+  // fall back to flush mode and close the endpoint.
+  auto closeRequest =
+    ucxx::requestEndpointCloseBuilder(endpoint, ucxx::data::EndpointClose(true)).build();
+  ASSERT_NE(closeRequest, nullptr);
+  ASSERT_TRUE(loopWithTimeout(std::chrono::seconds(5), [this, &closeRequest]() {
+    _worker->progress();
+    return closeRequest->isCompleted();
+  }));
+  EXPECT_EQ(closeRequest->getStatus(), UCS_OK);
+  EXPECT_EQ(endpoint->getHandle(), nullptr);
+}
+
 }  // namespace

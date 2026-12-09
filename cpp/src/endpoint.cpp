@@ -283,8 +283,22 @@ std::shared_ptr<RequestEndpointClose> Endpoint::closeRequest(
     invokeCloseCallback(status);
   };
 
+  // UCP rejects a forced close of an endpoint without error handling, the UCP endpoint would
+  // then never be closed. Like `closeBlocking()`, force only with error handling.
+  if (force && !_endpointErrorHandling) {
+    ucxx_debug(
+      "ucxx::Endpoint::%s, Endpoint: %p, UCP handle: %p, endpoint error handling is disabled, "
+      "ignoring force and closing in flush mode",
+      __func__,
+      this,
+      _handle);
+  }
   auto req = detail::ConstructorFactory::createRequestEndpointClose(
-    endpoint, data::EndpointClose(force), enablePythonFuture, combineCallbacksFunction, nullptr);
+    endpoint,
+    data::EndpointClose(force && _endpointErrorHandling),
+    enablePythonFuture,
+    combineCallbacksFunction,
+    nullptr);
   std::ignore = registerInflightRequest(req);
   return req;
 }
