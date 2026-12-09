@@ -613,7 +613,13 @@ class Endpoint:
         self._recv_count += 1
 
         buffer_requests = self._ep.tag_recv_multi(tag, TagMaskFull)
-        await buffer_requests.wait()
+        try:
+            await buffer_requests.wait()
+        except asyncio.CancelledError:
+            # Abandoned, e.g., by a timeout: a posted header receive would otherwise
+            # consume the next multi-buffer message on this tag.
+            buffer_requests.cancel()
+            raise
         try:
             buffer_requests.check_error()
         except UCXError:

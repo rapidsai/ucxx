@@ -1235,6 +1235,11 @@ cdef class UCXBufferRequests:
         with nogil:
             self._ucxx_request_tag_multi.get().checkError()
 
+    def cancel(self) -> None:
+        """Cancel all posted requests, e.g., a receive that is no longer awaited."""
+        with nogil:
+            self._ucxx_request_tag_multi.get().cancel()
+
     async def wait_yield(self) -> None:
         while True:
             if self.completed:
