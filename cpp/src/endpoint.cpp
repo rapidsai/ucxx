@@ -49,14 +49,12 @@ namespace ucxx {
  * so the callback can safely check if the endpoint still exists (lock() before use).
  * If the endpoint was already destroyed, lock() returns null and we skip the callback body.
  *
- * The pointer we pass to UCP (err_handler.arg) is a heap-allocated EndpointErrorCallbackContext.
- * We only free it inside the callback when it runs. UCP is expected to invoke the error callback
- * when the endpoint is closed (e.g. ucp_ep_close_nbx) or when it errors; in those cases the
- * callback runs and we do not leak. If the callback is never invoked (e.g. process exit without
- * closing endpoints, or worker destroyed without closing), that allocation is intentionally not
- * freed because the callback may still run asynchronously after ~Endpoint() and would then
- * dereference a freed pointer, however, this likely indicates an implementation bug, since
- * ~Endpoint() ensures the underlying UCP endpoint is closed.
+ * The pointer we pass to UCP (err_handler.arg) is a heap-allocated EndpointErrorCallbackContext
+ * owned by the endpoint. It is freed when `ucp_ep_create()` fails or once `ucp_ep_close_nbx()`
+ * completed, after which UCP does not invoke the error callback anymore. If the close does not
+ * complete (e.g., timeout waiting for the progress thread), the allocation is intentionally
+ * leaked, because the callback may still run asynchronously after ~Endpoint() and would then
+ * dereference a freed pointer.
  */
 struct EndpointErrorCallbackContext {
   std::weak_ptr<Endpoint> endpoint;
@@ -85,16 +83,15 @@ void endpointErrorCallback(void* arg, ucp_ep_h ep, ucs_status_t status)
     return;
   }
 
-  std::unique_ptr<EndpointErrorCallbackContext> ctx(
-    static_cast<EndpointErrorCallbackContext*>(arg));
-  auto endpoint = ctx->endpoint.lock();
+  auto endpoint = static_cast<EndpointErrorCallbackContext*>(arg)->endpoint.lock();
   // Endpoint has been destroyed.
   if (!endpoint) {
     return;
   }
 
-  // Endpoint is already closing.
-  if (endpoint->_closing.exchange(true)) {
+  // Endpoint is already closing locally, the close completion reports the status. The UCP
+  // endpoint is still closed by the pending close, `_closing` must therefore not be set here.
+  if (endpoint->_closing.load()) {
     return;
   }
 
@@ -139,19 +136,19 @@ void Endpoint::create(ucp_ep_params_t* params)
   auto worker = ::ucxx::getWorker(_parent);
 
   if (_endpointErrorHandling) {
-    params->err_mode       = UCP_ERR_HANDLING_MODE_PEER;
-    params->err_handler.cb = endpointErrorCallback;
-    params->err_handler.arg =
-      new EndpointErrorCallbackContext(std::static_pointer_cast<Endpoint>(shared_from_this()));
+    _errorCallbackContext = std::make_unique<EndpointErrorCallbackContext>(
+      std::static_pointer_cast<Endpoint>(shared_from_this()));
+    params->err_mode        = UCP_ERR_HANDLING_MODE_PEER;
+    params->err_handler.cb  = endpointErrorCallback;
+    params->err_handler.arg = _errorCallbackContext.get();
   } else {
     params->err_mode        = UCP_ERR_HANDLING_MODE_NONE;
     params->err_handler.cb  = nullptr;
     params->err_handler.arg = nullptr;
   }
 
+  ucs_status_t status = UCS_INPROGRESS;
   if (worker->isProgressThreadRunning()) {
-    ucs_status_t status = UCS_INPROGRESS;
-
     size_t maxAttempts = 3;
     for (uint64_t i = 0; i < maxAttempts; ++i) {
       if (worker->registerGenericPre(
@@ -169,9 +166,13 @@ void Endpoint::create(ucp_ep_params_t* params)
         ucxx_warn("Timeout waiting for ucp_ep_create, retrying");
       }
     }
-    utils::ucsErrorThrow(status);
   } else {
-    utils::ucsErrorThrow(ucp_ep_create(worker->getHandle(), params, &_handle));
+    status = ucp_ep_create(worker->getHandle(), params, &_handle);
+  }
+  if (status != UCS_OK) {
+    // No UCP endpoint was created, its error callback can't be invoked.
+    _errorCallbackContext = nullptr;
+    utils::ucsErrorThrow(status);
   }
 
   ucxx_trace("ucxx::Endpoint created: %p, UCP handle: %p, parent: %p, endpointErrorHandling: %d",
@@ -267,7 +268,15 @@ std::shared_ptr<RequestEndpointClose> Endpoint::closeRequest(
   auto combineCallbacksFunction = [this, callbackFunction, callbackData](
                                     ucs_status_t status,
                                     EndpointCloseCallbackUserData /* callbackData */) {
-    _status = status;
+    // Preserve the error of an endpoint that errored before closing.
+    if (_status == UCS_INPROGRESS) {
+      _status = status;
+    }
+    // The close request is not cancelable, its completion implies `ucp_ep_close_nbx()`
+    // completed, unless the endpoint had already been closed.
+    if (_handle != nullptr) {
+      releaseUcpEndpoint(true);
+    }
     if (callbackFunction) {
       callbackFunction(status, callbackData);
     }
@@ -285,6 +294,9 @@ void Endpoint::closeBlocking(uint64_t period, uint64_t maxAttempts)
   if (_closing.exchange(true) || _handle == nullptr) {
     return;
   }
+
+  // Preserve the error of an endpoint that errored before closing.
+  const ucs_status_t errorStatus = _status;
 
   size_t canceled = cancelInflightRequestsBlocking(3000000000 /* 3s */, 3);
   ucxx_debug("ucxx::Endpoint::%s, Endpoint: %p, UCP handle: %p, canceled %lu requests",
@@ -367,9 +379,22 @@ void Endpoint::closeBlocking(uint64_t period, uint64_t maxAttempts)
     ucp_request_free(status);
   }
 
-  invokeCloseCallback(_status);
+  if (errorStatus != UCS_INPROGRESS) {
+    _status = errorStatus;
+  }
+  releaseUcpEndpoint(closeComplete);
 
-  std::swap(_handle, _originalHandle);
+  invokeCloseCallback(_status);
+}
+
+void Endpoint::releaseUcpEndpoint(bool closeCompleted)
+{
+  _originalHandle = std::exchange(_handle, nullptr);
+  if (closeCompleted) {
+    _errorCallbackContext = nullptr;
+  } else {
+    std::ignore = _errorCallbackContext.release();
+  }
 }
 
 bool Endpoint::isCloseCallbackRunningOnOtherThread() const

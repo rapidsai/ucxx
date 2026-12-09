@@ -39,6 +39,7 @@ namespace ucxx {
 class Component;
 class Request;
 class RequestEndpointClose;
+struct EndpointErrorCallbackContext;
 
 class RequestEndpointCloseBuilder;
 
@@ -75,13 +76,17 @@ class Endpoint : public Component {
   ucp_ep_h _originalHandle{nullptr};  ///< Handle to the UCP endpoint, after it was previously
                                       ///< closed, used for logging purposes only
   bool _endpointErrorHandling{true};  ///< Whether the endpoint enables error handling
+  std::unique_ptr<EndpointErrorCallbackContext>
+    _errorCallbackContext{};  ///< Argument of the UCP error callback, released only once UCP
+                              ///< can no longer invoke the error callback
   std::unique_ptr<InflightRequests> _inflightRequests{
     std::make_unique<InflightRequests>()};  ///< The inflight requests
   std::mutex _mutex{};  ///< Mutex used during close to prevent race conditions between
                         ///< application thread and `ucxx::Endpoint::setCloseCallback()`
                         ///< that may run asynchronously on another thread.
   ucs_status_t _status{UCS_INPROGRESS};  ///< Endpoint status
-  std::atomic<bool> _closing{false};     ///< Prevent calling close multiple concurrent times.
+  std::atomic<bool> _closing{false};     ///< Whether the UCP endpoint close was started locally,
+                                         ///< ensures `ucp_ep_close_nbx()` is called only once.
   EndpointCloseCallbackUserFunction _closeCallback{nullptr};  ///< Close callback to call
   EndpointCloseCallbackUserData _closeCallbackArg{
     nullptr};                                        ///< Argument to be passed to close callback
@@ -155,6 +160,17 @@ class Endpoint : public Component {
     const bool enablePythonFuture,
     EndpointCloseCallbackUserFunction callbackFunction,
     EndpointCloseCallbackUserData callbackData);
+
+  /**
+   * @brief Release the UCP endpoint after `ucp_ep_close_nbx()` was called.
+   *
+   * Clears the UCP endpoint handle, so that the endpoint is seen as closed by subsequent
+   * operations. The error callback context is freed if the close completed, otherwise it
+   * is intentionally leaked since UCP may still invoke the error callback.
+   *
+   * @param[in] closeCompleted  whether the UCP endpoint close request completed.
+   */
+  void releaseUcpEndpoint(bool closeCompleted);
 
   /**
    * @brief Whether a thread other than the caller is running the close callback.
@@ -609,7 +625,8 @@ class Endpoint : public Component {
    *
    * Close the endpoint without requiring to destroy the object, first canceling inflight
    * requests and then waiting for the close operation to complete when possible. This may
-   * be useful when `std::shared_ptr<ucxx::Request>` objects are still alive.
+   * be useful when `std::shared_ptr<ucxx::Request>` objects are still alive. An endpoint
+   * whose error callback already ran is closed as well, preserving its error status.
    *
    * If the endpoint was created with error handling support, the error callback will be
    * executed, implying the user-defined callback will also be executed if one was

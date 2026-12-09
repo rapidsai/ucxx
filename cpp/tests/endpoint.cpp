@@ -10,6 +10,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -239,6 +240,153 @@ TEST_F(EndpointCloseTest, RemoveCloseCallbackWaitsForRunningCallback)
   EXPECT_TRUE(state->finished);
 
   closeThread.join();
+}
+
+TEST_F(EndpointCloseTest, CloseBlockingAfterPeerErrorClosesUcpEndpoint)
+{
+  closeClientAndWaitForServerError();
+
+  _serverEndpoint->closeBlocking();
+
+  // The UCP endpoint is released only by `ucp_ep_close_nbx()`.
+  EXPECT_EQ(_serverEndpoint->getHandle(), nullptr);
+}
+
+TEST_F(EndpointCloseTest, NonBlockingCloseAfterPeerErrorClosesUcpEndpoint)
+{
+  closeClientAndWaitForServerError();
+
+  auto closeRequest = _serverEndpoint->closeBuilder().build();
+  ASSERT_NE(closeRequest, nullptr);
+  ASSERT_TRUE(loopWithTimeout(std::chrono::seconds(5), [this, &closeRequest]() {
+    _worker->progress();
+    return closeRequest->isCompleted();
+  }));
+  EXPECT_EQ(_serverEndpoint->getHandle(), nullptr);
+}
+
+TEST_F(EndpointCloseTest, DestroyAfterPeerErrorClosesUcpEndpoint)
+{
+  bool clientClosed = false;
+  _clientEndpoint->setCloseCallback(
+    [&clientClosed](ucs_status_t, ucxx::EndpointCloseCallbackUserData) { clientClosed = true; },
+    nullptr);
+
+  // Error on the client is caused by closing the server.
+  _serverEndpoint->closeBlocking();
+  ASSERT_TRUE(loopWithTimeout(std::chrono::seconds(5), [this]() {
+    _worker->progress();
+    return !_clientEndpoint->isAlive();
+  }));
+  ASSERT_TRUE(clientClosed);
+
+  // `~Endpoint()` must close the errored UCP endpoint, a regression would leak it and
+  // only be visible with a leak checker.
+  _clientEndpoint = nullptr;
+}
+
+TEST_F(EndpointCloseTest, NonBlockingCloseClearsHandle)
+{
+  auto closeRequest = _clientEndpoint->closeBuilder().build();
+  ASSERT_NE(closeRequest, nullptr);
+  ASSERT_TRUE(loopWithTimeout(std::chrono::seconds(5), [this, &closeRequest]() {
+    _worker->progress();
+    return closeRequest->isCompleted();
+  }));
+
+  ASSERT_EQ(_clientEndpoint->getHandle(), nullptr);
+  std::vector<int> buffer{123};
+  EXPECT_THROW(
+    std::ignore =
+      _clientEndpoint->tagSendBuilder(buffer.data(), buffer.size() * sizeof(int), ucxx::Tag{0})
+        .build(),
+    ucxx::Error);
+}
+
+TEST_F(EndpointCloseTest, LocalCloseBeforePeerError)
+{
+  // The client closes first, its error callback never runs: its error callback context
+  // must be released when the UCP endpoint closes, a regression would only be visible
+  // with a leak checker.
+  _clientEndpoint->closeBlocking();
+  ASSERT_TRUE(loopWithTimeout(std::chrono::seconds(5), [this]() {
+    _worker->progress();
+    return !_serverEndpoint->isAlive();
+  }));
+  EXPECT_EQ(_clientEndpoint->getHandle(), nullptr);
+}
+
+TEST(EndpointCreateTest, InvalidWorkerAddressThrows)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
+  auto worker  = context->workerBuilder().build();
+  auto address = ucxx::AddressBuilder(std::string(64, '\0')).build();
+
+  // The error callback context allocated for `ucp_ep_create()` must be released when it
+  // fails, a regression would only be visible with a leak checker.
+  EXPECT_THROW(std::ignore = worker->endpointBuilder(address).endpointErrorHandling(true).build(),
+               ucxx::Error);
+}
+
+TEST(EndpointCloseProgressThreadTest, CloseRequestCanceledBeforeSubmissionStillCloses)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
+  auto worker  = context->workerBuilder().delayedSubmission(true).build();
+  // The listener callback runs on the progress thread, publish the endpoint through a
+  // promise to synchronize with the test thread.
+  std::promise<std::shared_ptr<ucxx::Endpoint>> serverEndpointPromise;
+  auto serverEndpointFuture = serverEndpointPromise.get_future();
+  auto listener =
+    worker
+      ->listenerBuilder(
+        0,
+        [](std::shared_ptr<ucxx::Listener> listener,
+           ucp_conn_request_h connRequest,
+           std::shared_ptr<void> arg) {
+          static_cast<std::promise<std::shared_ptr<ucxx::Endpoint>>*>(arg.get())->set_value(
+            listener->endpointBuilder(connRequest).build());
+        },
+        std::shared_ptr<void>(std::shared_ptr<void>{}, &serverEndpointPromise))
+      .build();
+  worker->startProgressThread(true);
+
+  auto clientEndpoint = worker->endpointBuilder("127.0.0.1", listener->getPort()).build();
+  ASSERT_EQ(serverEndpointFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  auto serverEndpoint = serverEndpointFuture.get();
+  ASSERT_NE(serverEndpoint, nullptr);
+
+  // Block the progress thread so the close request is canceled before its delayed
+  // submission runs.
+  std::promise<void> progressThreadBlocked;
+  std::promise<void> releaseProgressThread;
+  auto releaseProgressThreadFuture = releaseProgressThread.get_future();
+  std::thread blockProgressThread(
+    [&worker, &progressThreadBlocked, &releaseProgressThreadFuture]() {
+      std::ignore = worker->registerGenericPre(
+        [&progressThreadBlocked, &releaseProgressThreadFuture]() {
+          progressThreadBlocked.set_value();
+          releaseProgressThreadFuture.wait();
+        },
+        0);
+    });
+  progressThreadBlocked.get_future().wait();
+
+  auto closeRequest = clientEndpoint->closeBuilder().build();
+  ASSERT_NE(closeRequest, nullptr);
+  closeRequest->cancel();
+
+  releaseProgressThread.set_value();
+  blockProgressThread.join();
+
+  ASSERT_TRUE(loopWithTimeout(std::chrono::seconds(5),
+                              [&closeRequest]() { return closeRequest->isCompleted(); }));
+  EXPECT_EQ(closeRequest->getStatus(), UCS_OK);
+  EXPECT_EQ(clientEndpoint->getHandle(), nullptr);
+
+  clientEndpoint = nullptr;
+  serverEndpoint = nullptr;
+  listener       = nullptr;
+  worker->stopProgressThread();
 }
 
 }  // namespace
