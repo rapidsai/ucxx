@@ -204,18 +204,25 @@ async def _listener_handler_coroutine(
         msg_tag = hash64bits("msg_tag", seed, endpoint.handle)
 
         try:
-            peer_info = await exchange_peer_info(
-                endpoint=endpoint,
-                msg_tag=msg_tag,
-                listener=True,
-                connect_timeout=connect_timeout,
-            )
-        except UCXMessageTruncatedError:
-            # A truncated message occurs if the remote endpoint closed before
-            # exchanging peer info, in that case we should raise the endpoint
-            # error instead.
-            endpoint.raise_on_error()
-            return
+            try:
+                peer_info = await exchange_peer_info(
+                    endpoint=endpoint,
+                    msg_tag=msg_tag,
+                    listener=True,
+                    connect_timeout=connect_timeout,
+                )
+            except UCXMessageTruncatedError:
+                # A truncated message occurs if the remote endpoint closed before
+                # exchanging peer info, in that case we should raise the endpoint
+                # error instead.
+                endpoint.raise_on_error()
+                return
+        except BaseException:
+            # Close the endpoint now, cancelling a pending exchange that would
+            # otherwise write into its buffers after they are freed, see
+            # `ApplicationContext.create_endpoint()`.
+            endpoint.close_blocking(period=10**10, max_attempts=1)
+            raise
         tags = {
             "msg_send": peer_info["msg_tag"],
             "msg_recv": msg_tag,

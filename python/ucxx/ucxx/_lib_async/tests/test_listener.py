@@ -13,13 +13,20 @@ import ucxx
 import ucxx._lib.libucxx as ucx_api
 from ucxx._lib_async import application_context
 from ucxx._lib_async import listener as listener_mod
+from ucxx._lib_async.utils_test import wait_listener_client_handlers
 
 
 class _ConnectionRequest:
     handle = 1
 
+    def __init__(self):
+        self.close_blocking_calls = 0
+
     def raise_on_error(self):
         raise RuntimeError("connection reset by remote peer")
+
+    def close_blocking(self, period=0, max_attempts=1):
+        self.close_blocking_calls += 1
 
 
 class _Context:
@@ -297,3 +304,73 @@ async def test_listener_released_while_server_endpoint_alive(
         for ep in server_endpoints:
             await ep.close()
         server_endpoints.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [asyncio.TimeoutError, asyncio.CancelledError])
+async def test_listener_handler_closes_endpoint_on_peer_info_error(monkeypatch, error):
+    async def fail_peer_info_exchange(*args, **kwargs):
+        raise error()
+
+    def callback(ep):
+        pytest.fail("listener callback must not run")
+
+    monkeypatch.setattr(
+        listener_mod,
+        "exchange_peer_info",
+        fail_peer_info_exchange,
+    )
+
+    ctx = _Context()
+    endpoint = _ConnectionRequest()
+    handler = listener_mod._listener_handler_coroutine(
+        conn_request=endpoint,
+        ctx_ref=weakref.ref(ctx),
+        func=callback,
+        endpoint_error_handling=True,
+        connect_timeout=1,
+    )
+    if error is asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError):
+            await handler
+    else:
+        await handler
+
+    assert endpoint.close_blocking_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_listener_handler_closes_endpoint_on_peer_info_timeout(monkeypatch):
+    """A client that never exchanges peer info must not leave the server endpoint
+    open with the pending peer info receive."""
+    server_endpoints = []
+    exchange_peer_info = listener_mod.exchange_peer_info
+
+    async def recording_exchange_peer_info(endpoint, *args, **kwargs):
+        server_endpoints.append(endpoint)
+        return await exchange_peer_info(endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(
+        listener_mod, "exchange_peer_info", recording_exchange_peer_info
+    )
+
+    def callback(ep):
+        pytest.fail("listener callback must not run")
+
+    listener = ucxx.create_listener(callback, connect_timeout=0.1)
+    ctx = ucxx.core._get_ctx()
+    progress = None if ctx.progress_mode.startswith("thread") else ctx.worker.progress
+
+    # Connect with a low-level endpoint that never exchanges peer info.
+    ucx_ep = ucx_api.UCXEndpoint.create(
+        ctx.worker, ucxx.get_address(), listener.port, True
+    )
+    try:
+        await _wait_until(lambda: len(server_endpoints) == 1, progress=progress)
+        await wait_listener_client_handlers(listener)
+
+        assert not server_endpoints[0].alive
+    finally:
+        server_endpoints.clear()
+        ucx_ep.close_blocking(period=10**10, max_attempts=1)
+        listener.close()
