@@ -2,8 +2,10 @@
  * SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
+#include <algorithm>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,6 +13,7 @@
 #include <internal/constructors.h>
 #include <ucxx/buffer.h>
 #include <ucxx/endpoint.h>
+#include <ucxx/exception.h>
 #include <ucxx/header.h>
 #include <ucxx/request_data.h>
 #include <ucxx/request_tag_multi.h>
@@ -79,7 +82,7 @@ std::shared_ptr<RequestTagMulti> detail::ConstructorFactory::createRequestTagMul
                  [&endpoint, &enablePythonFuture](data::TagMultiReceive tagMultiReceive) {
                    auto req = std::shared_ptr<RequestTagMulti>(new RequestTagMulti(
                      endpoint, tagMultiReceive, std::move("tagMultiRecv"), enablePythonFuture));
-                   req->recvCallback(UCS_OK);
+                   req->recvHeader();
                    return req;
                  },
                },
@@ -131,22 +134,44 @@ void RequestTagMulti::recvFrames()
     headers.push_back(Header(std::move(*br->stringBuffer)));
   }
 
-  for (auto& h : headers) {
-    _totalRequests += h.nframes;
+  // Validate all headers and assign the total once, before posting any frame receive: a
+  // frame may complete inline, and the request must not complete before the last frame.
+  size_t totalFrames = 0;
+  for (const auto& h : headers) {
     for (size_t i = 0; i < h.nframes; ++i) {
-      auto bufferRequest = std::make_shared<BufferRequest>();
-      _bufferRequests.push_back(bufferRequest);
-      const auto bufferType = h.isCUDA[i] ? _worker->getCudaBufferType() : ucxx::BufferType::Host;
-      if (h.isCUDA[i] && bufferType == ucxx::BufferType::Invalid) {
-        throw std::runtime_error("CUDA buffer support not enabled, no buffer type configured");
+      if (h.isCUDA[i] && _worker->getCudaBufferType() == ucxx::BufferType::Invalid) {
+        throw UnsupportedError("CUDA buffer support not enabled, no buffer type configured");
       }
-      auto buf               = allocateBuffer(bufferType, h.size[i]);
-      bufferRequest->request = static_cast<std::shared_ptr<Request>>(
-        _endpoint->tagRecvBuilder(buf->data(), buf->getSize(), tagPair.first, tagPair.second)
+    }
+    totalFrames += h.nframes;
+  }
+  if (totalFrames == 0) {
+    throw std::runtime_error("Received multi-buffer header(s) without any frames");
+  }
+  _totalRequests = totalFrames;
+
+  for (auto& h : headers) {
+    for (size_t i = 0; i < h.nframes; ++i) {
+      const auto bufferType = h.isCUDA[i] ? _worker->getCudaBufferType() : ucxx::BufferType::Host;
+      auto bufferRequest    = std::make_shared<BufferRequest>();
+      bufferRequest->buffer = allocateBuffer(bufferType, h.size[i]);
+      {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
+        _bufferRequests.push_back(bufferRequest);
+      }
+      auto request = static_cast<std::shared_ptr<Request>>(
+        _endpoint
+          ->tagRecvBuilder(bufferRequest->buffer->data(),
+                           bufferRequest->buffer->getSize(),
+                           tagPair.first,
+                           tagPair.second)
           .callbackFunction(
             [this](ucs_status_t status, RequestCallbackUserData) { return markCompleted(status); })
           .callbackData(bufferRequest));
-      bufferRequest->buffer = buf;
+      {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
+        bufferRequest->request = std::move(request);
+      }
       ucxx_trace_req_f(_ownerString.c_str(),
                        this,
                        _request,
@@ -251,10 +276,14 @@ void RequestTagMulti::recvHeader()
                    tagPair.first,
                    tagPair.second);
 
-  auto bufferRequest = std::make_shared<BufferRequest>();
-  _bufferRequests.push_back(bufferRequest);
+  auto bufferRequest          = std::make_shared<BufferRequest>();
   bufferRequest->stringBuffer = std::make_shared<std::string>(Header::dataSize(), 0);
-  bufferRequest->request      = static_cast<std::shared_ptr<Request>>(
+  {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    _bufferRequests.push_back(bufferRequest);
+  }
+  // A failed header receive is handled by `recvCallback()`, which may run inline here.
+  auto request = static_cast<std::shared_ptr<Request>>(
     _endpoint
       ->tagRecvBuilder(&bufferRequest->stringBuffer->front(),
                        bufferRequest->stringBuffer->size(),
@@ -262,74 +291,107 @@ void RequestTagMulti::recvHeader()
                        tagPair.second)
       .callbackFunction(
         [this](ucs_status_t status, RequestCallbackUserData) { return recvCallback(status); }));
-
-  if (bufferRequest->request->isCompleted()) {
-    // TODO: Errors may not be raisable within callback
-    bufferRequest->request->checkError();
+  {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    bufferRequest->request = std::move(request);
   }
 
   ucxx_trace_req_f(_ownerString.c_str(),
                    this,
                    _request,
                    _operationName.c_str(),
-                   "recvHeader exiting, tag: 0x%lx, tagMask: 0x%lx, empty: %d",
+                   "recvHeader exiting, tag: 0x%lx, tagMask: 0x%lx",
                    tagPair.first,
-                   tagPair.second,
-                   _bufferRequests.empty());
+                   tagPair.second);
 }
 
 void RequestTagMulti::recvCallback(ucs_status_t status)
 {
-  auto tagPair = checkAndGetTagPair(_requestData, std::move("recvCallback"));
+  // This runs as a UCP completion callback, possibly on the progress thread, where an
+  // escaping exception terminates the process: complete the request with an error instead.
+  try {
+    auto tagPair = checkAndGetTagPair(_requestData, std::move("recvCallback"));
 
-  ucxx_trace_req_f(_ownerString.c_str(),
-                   this,
-                   _request,
-                   _operationName.c_str(),
-                   "recvCallback, tag: 0x%lx, tagMask: 0x%lx",
-                   tagPair.first,
-                   tagPair.second);
+    ucxx_trace_req_f(_ownerString.c_str(),
+                     this,
+                     _request,
+                     _operationName.c_str(),
+                     "recvCallback, tag: 0x%lx, tagMask: 0x%lx",
+                     tagPair.first,
+                     tagPair.second);
 
-  if (_bufferRequests.empty()) {
-    recvHeader();
-  } else {
-    if (status == UCS_OK) {
-      ucxx_trace_req_f(_ownerString.c_str(),
-                       this,
-                       _request,
-                       _operationName.c_str(),
-                       "recvCallback header received, tag: 0x%lx, tagMask: "
-                       "0x%lx",
-                       tagPair.first,
-                       tagPair.second);
-    } else {
-      ucxx_trace_req_f(_ownerString.c_str(),
-                       this,
-                       _request,
-                       _operationName.c_str(),
-                       "recvCallback failed receiving header with status %d (%s), "
-                       "tag: 0x%lx, "
-                       "tagMask: 0x%lx",
-                       status,
-                       ucs_status_string(status),
-                       tagPair.first,
-                       tagPair.second);
-
-      _status = status;
-      if (_future) {
-        _future->notify(status);
-      }
-
-      return;
-    }
-
-    auto header = Header(*_bufferRequests.back()->stringBuffer);
-
-    if (header.next) {
+    if (_bufferRequests.empty()) {
       recvHeader();
     } else {
-      recvFrames();
+      if (status == UCS_OK) {
+        ucxx_trace_req_f(_ownerString.c_str(),
+                         this,
+                         _request,
+                         _operationName.c_str(),
+                         "recvCallback header received, tag: 0x%lx, tagMask: "
+                         "0x%lx",
+                         tagPair.first,
+                         tagPair.second);
+      } else {
+        ucxx_trace_req_f(_ownerString.c_str(),
+                         this,
+                         _request,
+                         _operationName.c_str(),
+                         "recvCallback failed receiving header with status %d (%s), "
+                         "tag: 0x%lx, "
+                         "tagMask: 0x%lx",
+                         status,
+                         ucs_status_string(status),
+                         tagPair.first,
+                         tagPair.second);
+
+        completeRecvWithError(status);
+        return;
+      }
+
+      auto header = Header(*_bufferRequests.back()->stringBuffer);
+
+      if (header.next) {
+        recvHeader();
+      } else {
+        recvFrames();
+      }
     }
+  } catch (const std::bad_alloc& e) {
+    ucxx_error("ucxx::RequestTagMulti: %p, failed to receive frames: %s", this, e.what());
+    completeRecvWithError(UCS_ERR_NO_MEMORY);
+  } catch (const UnsupportedError& e) {
+    ucxx_error("ucxx::RequestTagMulti: %p, failed to receive frames: %s", this, e.what());
+    completeRecvWithError(UCS_ERR_UNSUPPORTED);
+  } catch (const std::exception& e) {
+    ucxx_error("ucxx::RequestTagMulti: %p, failed to receive frames: %s", this, e.what());
+    completeRecvWithError(UCS_ERR_IO_ERROR);
+  } catch (...) {
+    ucxx_error("ucxx::RequestTagMulti: %p, failed to receive frames: unknown exception", this);
+    completeRecvWithError(UCS_ERR_IO_ERROR);
+  }
+}
+
+void RequestTagMulti::completeRecvWithError(ucs_status_t status)
+{
+  {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    if (_status != UCS_INPROGRESS) {
+      return;
+    }
+    // Drop entries whose request submission threw, so all children exposed are valid.
+    _bufferRequests.erase(
+      std::remove_if(_bufferRequests.begin(),
+                     _bufferRequests.end(),
+                     [](const BufferRequestPtr& br) { return br->request == nullptr; }),
+      _bufferRequests.end());
+  }
+
+  cancel();
+
+  std::lock_guard<std::recursive_mutex> lock(_mutex);
+  if (_status == UCS_INPROGRESS) {
+    setStatus(status);
   }
 }
 
@@ -386,10 +448,20 @@ void RequestTagMulti::populateDelayedSubmissionImpl() {}
 
 void RequestTagMulti::cancel()
 {
-  for (auto& br : _bufferRequests) {
-    if (br->request) {
-      br->request->cancel();
+  std::vector<std::shared_ptr<Request>> requests;
+  {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    for (const auto& br : _bufferRequests) {
+      if (br->request) {
+        requests.push_back(br->request);
+      }
     }
+  }
+
+  // Cancel without holding `_mutex`: a child holds its own mutex while its completion
+  // callback takes `_mutex`, so holding both here could deadlock.
+  for (auto& request : requests) {
+    request->cancel();
   }
 }
 

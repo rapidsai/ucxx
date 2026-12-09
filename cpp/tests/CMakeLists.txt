@@ -65,6 +65,7 @@ ConfigureTest(
   listener.cpp
   request.cpp
   request_builders.cpp
+  request_tag_multi.cpp
   rma.cpp
   utils.cpp
   worker.cpp
