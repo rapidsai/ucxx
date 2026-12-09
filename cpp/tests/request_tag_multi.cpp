@@ -5,7 +5,9 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -238,6 +240,14 @@ TEST_F(RequestTagMultiTest, CancelBeforeHeaderCompletesThroughSetStatus)
   ASSERT_TRUE(waitCompleted(recv));
   EXPECT_EQ(recv->getStatus(), UCS_ERR_CANCELED);
   EXPECT_EQ(_ep->cancelInflightRequests(), 0u);
+}
+
+// A send with no frames posted nothing and never completed.
+TEST_F(RequestTagMultiTest, SendEmptyFrameListThrows)
+{
+  EXPECT_THROW(
+    std::ignore = _ep->tagMultiSendBuilder({}, {}, {}, MultiTag).pythonFuture(false).build(),
+    std::invalid_argument);
 }
 
 }  // namespace

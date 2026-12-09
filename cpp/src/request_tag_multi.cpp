@@ -401,6 +401,9 @@ void RequestTagMulti::send()
     data::dispatch{
       [this](data::TagMultiSend tagMultiSend) {
         const auto totalFrames = tagMultiSend._buffer.size();
+        if (totalFrames == 0) {
+          throw std::invalid_argument("tagMultiSend requires at least one buffer");
+        }
 
         auto headers   = Header::buildHeaders(tagMultiSend._length, tagMultiSend._isCUDA);
         _totalRequests = totalFrames + headers.size();
