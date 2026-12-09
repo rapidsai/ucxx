@@ -25,7 +25,11 @@ Context::Context(const ConfigMap ucxConfig, const uint64_t featureFlags)
   parseLogLevel();
 
   // UCP
-  ucp_params_t params = {.field_mask = UCP_PARAM_FIELD_FEATURES, .features = featureFlags};
+  // Workers of one context may be progressed from different threads, which requires
+  // `mt_workers_shared` to protect context-wide state such as the registration cache.
+  ucp_params_t params = {.field_mask = UCP_PARAM_FIELD_FEATURES | UCP_PARAM_FIELD_MT_WORKERS_SHARED,
+                         .features   = featureFlags,
+                         .mt_workers_shared = 1};
 
   utils::ucsErrorThrow(ucp_init(&params, _config.getHandle(), &_handle));
   ucxx_trace("ucxx::Context created: %p, UCP handle: %p", this, _handle);
