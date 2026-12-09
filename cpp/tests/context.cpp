@@ -15,7 +15,12 @@ namespace {
 
 static std::vector<std::string> TlsConfig{"^tcp", "^tcp,sm", "tcp", "tcp,sm", "all"};
 
+// "tcp,cuda_ipc" names a CUDA transport but leaves the CUDA memory type undetected.
+static std::vector<std::string> CudaSupportTlsConfig{"all", "^cuda_ipc", "tcp", "tcp,cuda_ipc"};
+
 class ContextTestCustomConfig : public testing::TestWithParam<std::string> {};
+
+class ContextTestCudaSupport : public testing::TestWithParam<std::string> {};
 
 TEST(ContextTest, HandleIsValid)
 {
@@ -85,6 +90,19 @@ TEST(ContextTest, MtWorkersShared)
   ASSERT_EQ(attr.thread_mode, UCS_THREAD_MODE_MULTI);
 }
 
+TEST_P(ContextTestCudaSupport, FalseWithoutCudaMemoryType)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
+                   .configMap({{"TLS", GetParam()}})
+                   .build();
+
+  ucp_context_attr_t attr = {.field_mask = UCP_ATTR_FIELD_MEMORY_TYPES};
+  ASSERT_EQ(ucp_context_query(context->getHandle(), &attr), UCS_OK);
+  if (!(attr.memory_types & UCS_BIT(UCS_MEMORY_TYPE_CUDA))) {
+    ASSERT_FALSE(context->hasCudaSupport());
+  }
+}
+
 TEST(ContextTest, CreateWorker)
 {
   auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
@@ -97,5 +115,7 @@ TEST(ContextTest, CreateWorker)
 }
 
 INSTANTIATE_TEST_SUITE_P(TLS, ContextTestCustomConfig, testing::ValuesIn(TlsConfig));
+
+INSTANTIATE_TEST_SUITE_P(TLS, ContextTestCudaSupport, testing::ValuesIn(CudaSupportTlsConfig));
 
 }  // namespace

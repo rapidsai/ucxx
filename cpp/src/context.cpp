@@ -36,7 +36,7 @@ Context::Context(const ConfigMap ucxConfig, const uint64_t featureFlags)
 
   ucp_context_attr_t attr = {.field_mask = UCP_ATTR_FIELD_MEMORY_TYPES};
   ucp_context_query(_handle, &attr);
-  _cudaSupport = (attr.memory_types & UCS_MEMORY_TYPE_CUDA) == UCS_MEMORY_TYPE_CUDA;
+  _cudaSupport = (attr.memory_types & UCS_BIT(UCS_MEMORY_TYPE_CUDA)) != 0;
 
   // UCX supports CUDA if TLS is "all", or one of {"cuda",
   // "cuda_copy", "cuda_ipc"} is in the active transports.
