@@ -4,6 +4,7 @@
 import multiprocessing as mp
 import os
 
+import numpy as np
 import pytest
 
 import ucxx._lib.libucxx as ucx_api
@@ -152,3 +153,89 @@ def test_close_twice_returns_none():
     assert ep.close() is None
 
     _progress_until_completed(worker, [close_request])
+
+
+def _send_operation(worker, ep, operation):
+    tag = ucx_api.UCXXTag(0)
+    return {
+        "tag_send": lambda arr: ep.tag_send(arr, tag),
+        "tag_send_multi": lambda arr: ep.tag_send_multi((arr,), tag),
+        "stream_send": lambda arr: ep.stream_send(arr),
+        "am_send": lambda arr: ep.am_send(arr),
+    }[operation]
+
+
+def _recv_operation(worker, ep, operation):
+    tag = ucx_api.UCXXTag(0)
+    # The array is validated before the probe result, an unmatched one is enough.
+    unmatched_probe = worker.tag_probe(tag)
+    return {
+        "tag_recv": lambda arr: ep.tag_recv(arr, tag),
+        "tag_recv_with_handle": lambda arr: ep.tag_recv_with_handle(
+            arr, unmatched_probe
+        ),
+        "stream_recv": lambda arr: ep.stream_recv(arr),
+        "worker_tag_recv": lambda arr: worker.tag_recv(arr, tag),
+        "worker_tag_recv_with_handle": lambda arr: worker.tag_recv_with_handle(
+            arr, unmatched_probe
+        ),
+    }[operation]
+
+
+send_operations = ["tag_send", "tag_send_multi", "stream_send", "am_send"]
+recv_operations = [
+    "tag_recv",
+    "tag_recv_with_handle",
+    "stream_recv",
+    "worker_tag_recv",
+    "worker_tag_recv_with_handle",
+]
+
+
+@pytest.mark.parametrize("operation", send_operations)
+@pytest.mark.parametrize("view", ["reversed", "strided"])
+def test_send_non_contiguous_raises(operation, view):
+    worker, ep = _create_loopback_endpoint()
+    data = np.arange(16, dtype="u8")
+    arr = Array(data[::-1] if view == "reversed" else data[::2])
+    assert not arr.contiguous
+
+    with pytest.raises(ValueError, match="contiguous"):
+        _send_operation(worker, ep, operation)(arr)
+
+
+@pytest.mark.parametrize("operation", recv_operations)
+@pytest.mark.parametrize("view", ["reversed", "strided"])
+def test_recv_non_contiguous_raises(operation, view):
+    worker, ep = _create_loopback_endpoint()
+    data = np.empty(16, dtype="u8")
+    arr = Array(data[::-1] if view == "reversed" else data[::2])
+    assert not arr.contiguous
+
+    with pytest.raises(ValueError, match="contiguous"):
+        _recv_operation(worker, ep, operation)(arr)
+
+
+@pytest.mark.parametrize("operation", recv_operations)
+def test_recv_read_only_raises(operation):
+    worker, ep = _create_loopback_endpoint()
+    arr = Array(bytes(16))
+    assert arr.readonly
+
+    with pytest.raises(ValueError, match="read-only"):
+        _recv_operation(worker, ep, operation)(arr)
+
+
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_tag_send_recv_contiguous(order):
+    worker, ep = _create_loopback_endpoint()
+    send_data = np.asarray(np.arange(12, dtype="u8").reshape(3, 4), order=order)
+    recv_data = np.zeros_like(send_data, order=order)
+
+    requests = [
+        ep.tag_recv(Array(recv_data), ucx_api.UCXXTag(0)),
+        ep.tag_send(Array(send_data), ucx_api.UCXXTag(0)),
+    ]
+    _progress_until_completed(worker, requests)
+
+    np.testing.assert_array_equal(recv_data, send_data)

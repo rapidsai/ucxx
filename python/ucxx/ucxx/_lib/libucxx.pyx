@@ -928,6 +928,7 @@ cdef class UCXWorker():
 
         if not self._context_feature_flags & Feature.TAG.value:
             raise ValueError("UCXContext must be created with `Feature.TAG`")
+        _check_transfer_array(arr, True)
 
         with nogil:
             builder = make_unique[RequestTagBuilder](
@@ -957,6 +958,7 @@ cdef class UCXWorker():
 
         if not self._context_feature_flags & Feature.TAG.value:
             raise ValueError("UCXContext must be created with `Feature.TAG`")
+        _check_transfer_array(arr, True)
 
         if not probe_result.matched:
             raise ValueError("TagProbeResult must be matched")
@@ -971,6 +973,18 @@ cdef class UCXWorker():
             req = builder.get().build()
 
         return UCXRequest(<uintptr_t><void*>&req, self._enable_python_future)
+
+
+cdef void _check_transfer_array(Array arr, bint receive) except *:
+    """Raise `ValueError` if `arr` cannot be transferred as one contiguous region.
+
+    Transfers use `arr.ptr` and `arr.nbytes` as a single memory region, which only
+    describes the array if it is C- or F-contiguous. A receive also writes to it.
+    """
+    if not arr._contiguous():
+        raise ValueError("Array must be C- or F-contiguous to be transferred")
+    if receive and arr.readonly:
+        raise ValueError("Cannot receive into a read-only Array")
 
 
 cdef Request* _get_request(UCXRequest request) except NULL:
@@ -1504,6 +1518,7 @@ cdef class UCXEndpoint():
 
         if not self._context_feature_flags & Feature.AM.value:
             raise ValueError("UCXContext must be created with `Feature.AM`")
+        _check_transfer_array(arr, False)
 
         with nogil:
             builder = make_unique[RequestAmBuilder](
@@ -1549,6 +1564,7 @@ cdef class UCXEndpoint():
                 "`cuda` or `cuda_copy` are present in `UCX_TLS` or that it is using "
                 "the default `UCX_TLS=all`."
             )
+        _check_transfer_array(arr, False)
 
         with nogil:
             builder = make_unique[RequestStreamBuilder](
@@ -1574,6 +1590,7 @@ cdef class UCXEndpoint():
                 "`cuda` or `cuda_copy` are present in `UCX_TLS` or that it is using "
                 "the default `UCX_TLS=all`."
             )
+        _check_transfer_array(arr, True)
 
         with nogil:
             builder = make_unique[RequestStreamBuilder](
@@ -1600,6 +1617,7 @@ cdef class UCXEndpoint():
                 "`cuda` or `cuda_copy` are present in `UCX_TLS` or that it is using "
                 "the default `UCX_TLS=all`."
             )
+        _check_transfer_array(arr, False)
 
         with nogil:
             builder = make_unique[RequestTagBuilder](
@@ -1632,6 +1650,7 @@ cdef class UCXEndpoint():
                 "`cuda` or `cuda_copy` are present in `UCX_TLS` or that it is using "
                 "the default `UCX_TLS=all`."
             )
+        _check_transfer_array(arr, True)
 
         with nogil:
             builder = make_unique[RequestTagBuilder](
@@ -1662,6 +1681,7 @@ cdef class UCXEndpoint():
 
         if not self._context_feature_flags & Feature.TAG.value:
             raise ValueError("UCXContext must be created with `Feature.TAG`")
+        _check_transfer_array(arr, True)
 
         if not probe_result.matched:
             raise ValueError("TagProbeResult must be matched")
@@ -1698,6 +1718,7 @@ cdef class UCXEndpoint():
                     "`cuda` or `cuda_copy` are present in `UCX_TLS` or that it is "
                     "using the default `UCX_TLS=all`."
                 )
+            _check_transfer_array(arr, False)
 
         for arr in arrays:
             v_buffer.push_back(<const void*><uintptr_t>arr.ptr)
