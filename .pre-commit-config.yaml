@@ -53,9 +53,7 @@ repos:
             ^[.]pre-commit-config[.]yaml$|
             recipe[.]yaml$
       - id: verify-alpha-spec
-        args:
-          - --fix
-          - --rapids-version-file=RAPIDS_VERSION
+        args: ["--fix", "--mode", "release", "--rapids-version-file=RAPIDS_VERSION"]
       - id: verify-hardcoded-version
         args: ["--version-scheme=semver"]
         exclude: |
