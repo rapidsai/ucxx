@@ -68,13 +68,18 @@ size_t InflightRequests::cancelAll()
     }
   }
 
+  // Query request status without holding `_mutex`: `Request::setStatus()` holds the
+  // request's mutex while calling `remove()`, which takes `_mutex`.
+  std::vector<std::shared_ptr<Request>> stillCanceling;
+  for (auto& r : toCancel) {
+    if (r && r->getStatus() == UCS_INPROGRESS) {
+      stillCanceling.push_back(r);
+    }
+  }
+
   {
     std::lock_guard<std::mutex> lock(_mutex);
-    for (auto& r : toCancel) {
-      if (r && r->getStatus() == UCS_INPROGRESS) {
-        _canceling.insert(r);
-      }
-    }
+    _canceling.insert(stillCanceling.begin(), stillCanceling.end());
   }
 
   return total;
@@ -102,14 +107,23 @@ TrackedRequests InflightRequests::release()
 
 size_t InflightRequests::getCancelingSize()
 {
-  std::lock_guard<std::mutex> lock(_mutex);
+  decltype(_canceling) canceling;
+  {
+    std::lock_guard<std::mutex> lock(_mutex);
+    canceling = _canceling;
+  }
 
-  for (auto it = _canceling.begin(); it != _canceling.end();) {
-    if (*it && (*it)->getStatus() != UCS_INPROGRESS) {
-      it = _canceling.erase(it);
-    } else {
-      ++it;
+  // Query request status without holding `_mutex`, see `cancelAll()`.
+  std::vector<std::shared_ptr<Request>> completed;
+  for (auto& r : canceling) {
+    if (r && r->getStatus() != UCS_INPROGRESS) {
+      completed.push_back(r);
     }
+  }
+
+  std::lock_guard<std::mutex> lock(_mutex);
+  for (auto& r : completed) {
+    _canceling.erase(r);
   }
 
   return _canceling.size();

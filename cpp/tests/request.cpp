@@ -426,6 +426,69 @@ TEST(RequestCancellationTest, CancelWhileProgressThreadCompletesRequest)
     "");
 }
 
+// Query the endpoint's count of requests being canceled while one of those requests
+// completes on the progress thread and its completion callback posts a new request.
+void cancelingSizeWhileCanceledRequestCompletes()
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
+                   .configMap({{"RNDV_THRESH", "8192"}})
+                   .build();
+  auto recvWorker = ucxx::workerBuilder(context).build();
+  auto sendWorker = ucxx::workerBuilder(context).build();
+  auto ep         = sendWorker->endpointBuilder(recvWorker->addressBuilder().build()).build();
+  sendWorker->startProgressThread(true);
+
+  std::vector<int> sendBuffer(1 << 18, 1), recvBuffer(sendBuffer.size());
+  const size_t size = sendBuffer.size() * sizeof(int);
+  int followUpBuffer{2};
+  std::atomic<bool> inSendCallback{false};
+  std::atomic<bool> followUpPosted{false};
+
+  auto send =
+    ep->tagSendBuilder(sendBuffer.data(), size, ucxx::Tag{0})
+      .callbackFunction([&](ucs_status_t, ucxx::RequestCallbackUserData) {
+        // Runs on the progress thread while the request's mutex is held. Give the main
+        // thread time to enter `getCancelingSize()`, then post a new request on the endpoint.
+        inSendCallback.store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::ignore =
+          ep->tagSendBuilder(&followUpBuffer, sizeof(followUpBuffer), ucxx::Tag{1}).build();
+        followUpPosted.store(true);
+      })
+      .build();
+
+  // A rendezvous send can't be canceled before the receiver matches it, so it remains
+  // tracked as being canceled.
+  std::ignore = ep->cancelInflightRequests();
+
+  auto recv =
+    recvWorker->tagRecvBuilder(recvBuffer.data(), size, ucxx::Tag{0}, ucxx::TagMaskFull).build();
+  while (!inSendCallback.load()) {
+    recvWorker->progress();
+  }
+  std::ignore = ep->getCancelingSize();
+
+  while (!recv->isCompleted() || !send->isCompleted() || !followUpPosted.load()) {
+    recvWorker->progress();
+  }
+  sendWorker->stopProgressThread();
+}
+
+// `InflightRequests` must not hold its mutex while taking a request's
+// mutex, as `Request::setStatus()` takes them in the opposite order.
+TEST(InflightRequestsTest, CancelingSizeWhileCanceledRequestCompletes)
+{
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+    {
+      alarm(20);  // A deadlock terminates the child with SIGALRM.
+      cancelingSizeWhileCanceledRequestCompletes();
+      std::_Exit(0);
+    },
+    ::testing::ExitedWithCode(0),
+    "");
+}
+
 TEST_P(RequestTest, ProgressAm)
 {
   if (_progressMode == ProgressMode::Wait) {
