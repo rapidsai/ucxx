@@ -1502,6 +1502,9 @@ cdef class UCXEndpoint():
         cdef shared_ptr[Worker] worker
         cdef bint ep_matched
 
+        if not self._context_feature_flags & Feature.AM.value:
+            raise ValueError("UCXContext must be created with `Feature.AM`")
+
         with nogil:
             handle = self._endpoint.get().getHandle()
             worker = self._endpoint.get().getWorker()
@@ -1706,6 +1709,9 @@ cdef class UCXEndpoint():
         cdef unique_ptr[RequestTagMultiBuilder] builder
         cdef Tag cpp_tag = <Tag><size_t>tag.value
 
+        if not self._context_feature_flags & Feature.TAG.value:
+            raise ValueError("UCXContext must be created with `Feature.TAG`")
+
         for arr in arrays:
             if not isinstance(arr, Array):
                 raise ValueError(
@@ -1747,6 +1753,9 @@ cdef class UCXEndpoint():
         cdef unique_ptr[RequestTagMultiBuilder] builder
         cdef Tag cpp_tag = <Tag><size_t>tag.value
         cdef TagMask cpp_tag_mask = <TagMask><size_t>tag_mask.value
+
+        if not self._context_feature_flags & Feature.TAG.value:
+            raise ValueError("UCXContext must be created with `Feature.TAG`")
 
         with nogil:
             builder = make_unique[RequestTagMultiBuilder](
