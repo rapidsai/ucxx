@@ -192,8 +192,11 @@ RequestAm::RequestAm(std::shared_ptr<Component> endpointOrWorker,
 
 void RequestAm::cancel()
 {
-  std::lock_guard<std::recursive_mutex> lock(_mutex);
+  std::unique_lock<std::recursive_mutex> lock(_mutex);
   if (_status == UCS_INPROGRESS) {
+    if (scheduleCancelOnProgressThread(&lock)) {
+      return;
+    }
     /**
      * This is needed to ensure AM requests are cancelable, since they do not
      * use the `_request`, thus `ucp_request_cancel()` cannot cancel them.

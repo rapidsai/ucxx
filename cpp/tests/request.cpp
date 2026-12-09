@@ -3,14 +3,18 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <ucp/api/ucp.h>
 #include <ucs/type/status.h>
+#include <unistd.h>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -333,6 +337,93 @@ TEST(RequestCancellationTest, CancelBeforeDelayedSubmission)
 
   EXPECT_TRUE(completedBeforeSubmission);
   EXPECT_EQ(statusBeforeSubmission, UCS_ERR_CANCELED);
+}
+
+// Cancel a tag receive from the main thread while the progress thread, holding the UCP
+// worker lock inside a completion callback, is about to complete that same receive.
+void cancelWhileProgressThreadCompletesRequest()
+{
+  // TCP delivers both messages sent below from the socket buffer in a single progress call.
+  auto context =
+    ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).configMap({{"TLS", "tcp"}}).build();
+  auto recvWorker = ucxx::workerBuilder(context).build();
+  auto sendWorker = ucxx::workerBuilder(context).build();
+  auto ep         = sendWorker->endpointBuilder(recvWorker->addressBuilder().build()).build();
+
+  auto progressBoth = [&recvWorker, &sendWorker]() {
+    recvWorker->progress();
+    sendWorker->progress();
+  };
+
+  // Complete endpoint wireup before the actual test.
+  int warmupSendBuffer{0}, warmupRecvBuffer{0};
+  std::vector<std::shared_ptr<ucxx::Request>> warmup{
+    recvWorker
+      ->tagRecvBuilder(&warmupRecvBuffer, sizeof(warmupRecvBuffer), ucxx::Tag{2}, ucxx::TagMaskFull)
+      .build(),
+    ep->tagSendBuilder(&warmupSendBuffer, sizeof(warmupSendBuffer), ucxx::Tag{2}).build()};
+  waitRequests(recvWorker, warmup, progressBoth);
+
+  int targetSendBuffer{42}, targetRecvBuffer{0};
+  int triggerSendBuffer{1}, triggerRecvBuffer{0};
+  std::atomic<bool> inTriggerCallback{false};
+
+  auto target =
+    recvWorker
+      ->tagRecvBuilder(&targetRecvBuffer, sizeof(targetRecvBuffer), ucxx::Tag{1}, ucxx::TagMaskFull)
+      .build();
+  auto trigger =
+    recvWorker
+      ->tagRecvBuilder(
+        &triggerRecvBuffer, sizeof(triggerRecvBuffer), ucxx::Tag{0}, ucxx::TagMaskFull)
+      .callbackFunction([&inTriggerCallback](ucs_status_t, ucxx::RequestCallbackUserData) {
+        // Runs on the progress thread with the UCP worker lock held. Give the main thread
+        // time to enter `target->cancel()`; the progress thread then delivers the message
+        // for `target`, which arrived together with this one, before releasing the lock.
+        inTriggerCallback.store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      })
+      .build();
+
+  // Both messages are sent before the receiver progresses, so one progress call on the
+  // receiver delivers both.
+  std::vector<std::shared_ptr<ucxx::Request>> sends{
+    ep->tagSendBuilder(&triggerSendBuffer, sizeof(triggerSendBuffer), ucxx::Tag{0}).build(),
+    ep->tagSendBuilder(&targetSendBuffer, sizeof(targetSendBuffer), ucxx::Tag{1}).build()};
+  waitRequests(sendWorker, sends, [&sendWorker]() { sendWorker->progress(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  recvWorker->startProgressThread(true);
+  while (!inTriggerCallback.load()) {
+    std::this_thread::yield();
+  }
+  target->cancel();
+
+  while (!target->isCompleted() || !trigger->isCompleted()) {
+    std::this_thread::yield();
+  }
+  recvWorker->stopProgressThread();
+
+  if (target->getStatus() != UCS_OK && target->getStatus() != UCS_ERR_CANCELED) {
+    std::_Exit(2);
+  }
+}
+
+// `Request::cancel()` must not call into UCP while holding the request
+// mutex off the progress thread, as UCP completion callbacks take that mutex under the
+// UCP worker lock.
+
+TEST(RequestCancellationTest, CancelWhileProgressThreadCompletesRequest)
+{
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+    {
+      alarm(20);  // A deadlock terminates the child with SIGALRM.
+      cancelWhileProgressThreadCompletesRequest();
+      std::_Exit(0);
+    },
+    ::testing::ExitedWithCode(0),
+    "");
 }
 
 TEST_P(RequestTest, ProgressAm)

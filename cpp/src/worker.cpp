@@ -647,6 +647,12 @@ void Worker::scheduleRequestCancel(TrackedRequests trackedRequests)
       trackedRequests.inflight.size() + trackedRequests.canceling.size());
     _inflightRequestsToCancel->merge(std::move(trackedRequests));
   }
+
+  // Wake up a blocking progress thread so it runs the scheduled cancelation.
+  if (isProgressThreadRunning() && !_progressThreadPollingMode.load(std::memory_order_acquire) &&
+      std::this_thread::get_id() != getProgressThreadId()) {
+    signal();
+  }
 }
 
 std::shared_ptr<Request> Worker::registerInflightRequest(std::shared_ptr<Request> request)
