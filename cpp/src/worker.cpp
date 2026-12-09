@@ -657,9 +657,15 @@ void Worker::scheduleRequestCancel(TrackedRequests trackedRequests)
 
 std::shared_ptr<Request> Worker::registerInflightRequest(std::shared_ptr<Request> request)
 {
-  if (!request->isCompleted()) {
+  // Insert before checking for completion: `Request::setStatus()` may remove the request
+  // concurrently, before it was inserted.
+  {
     std::lock_guard<std::mutex> lock(_inflightRequestsMutex);
     _inflightRequests->insert(request);
+  }
+  if (request->isCompleted()) {
+    std::lock_guard<std::mutex> lock(_inflightRequestsMutex);
+    _inflightRequests->remove(request);
   }
 
   return request;

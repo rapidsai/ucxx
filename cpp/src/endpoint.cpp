@@ -442,8 +442,11 @@ void Endpoint::setCloseCallback(EndpointCloseCallbackUserFunction closeCallback,
 
 std::shared_ptr<Request> Endpoint::registerInflightRequest(std::shared_ptr<Request> request)
 {
-  if (!request->isCompleted()) {
-    _inflightRequests->insert(request);
+  // Insert before checking for completion: `Request::setStatus()` may remove the request
+  // concurrently, before it was inserted.
+  _inflightRequests->insert(request);
+  if (request->isCompleted()) {
+    _inflightRequests->remove(request);
   }
 
   /**

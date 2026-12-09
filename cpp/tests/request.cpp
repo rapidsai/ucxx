@@ -489,6 +489,59 @@ TEST(InflightRequestsTest, CancelingSizeWhileCanceledRequestCompletes)
     "");
 }
 
+// A request completing on the progress thread while the endpoint
+// registers it as inflight must not be left in the endpoint's inflight set, where it would
+// remain referenced until the endpoint is closed.
+TEST(EndpointInflightRequestsTest, CompletedRequestsAreNotLeftInflight)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
+  auto worker  = ucxx::workerBuilder(context).delayedSubmission(true).build();
+  auto ep      = worker->endpointBuilder(worker->addressBuilder().build()).build();
+  worker->startProgressThread(true);
+
+  // Several threads contend on the endpoint's inflight set, widening the window between
+  // the completion check and the insertion in `Endpoint::registerInflightRequest()`, while
+  // delayed submission lets the progress thread submit and complete each request.
+  constexpr size_t numThreads = 8;
+  constexpr size_t iterations = 2000;
+  int recvBuffer{0};
+  std::vector<std::vector<std::weak_ptr<ucxx::Request>>> requests(numThreads);
+  std::vector<std::thread> threads;
+  for (size_t t = 0; t < numThreads; ++t) {
+    threads.emplace_back([&ep, &requests, &recvBuffer, t]() {
+      int sendBuffer{1};
+      for (size_t i = 0; i < iterations; ++i) {
+        auto recv =
+          ep->tagRecvBuilder(&recvBuffer, sizeof(recvBuffer), ucxx::Tag{t}, ucxx::TagMaskFull)
+            .build();
+        auto send = ep->tagSendBuilder(&sendBuffer, sizeof(sendBuffer), ucxx::Tag{t}).build();
+        while (!recv->isCompleted() || !send->isCompleted()) {
+          std::this_thread::yield();
+        }
+        requests[t].push_back(recv);
+        requests[t].push_back(send);
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+
+  // Ensure the progress thread released its references to submitted requests.
+  ASSERT_TRUE(worker->registerGenericPre([]() {}));
+  ASSERT_TRUE(worker->registerGenericPost([]() {}));
+
+  size_t leftInflight = 0;
+  for (const auto& threadRequests : requests) {
+    leftInflight += std::count_if(threadRequests.begin(),
+                                  threadRequests.end(),
+                                  [](const auto& request) { return !request.expired(); });
+  }
+  worker->stopProgressThread();
+
+  EXPECT_EQ(leftInflight, 0);
+}
+
 TEST_P(RequestTest, ProgressAm)
 {
   if (_progressMode == ProgressMode::Wait) {
