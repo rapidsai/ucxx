@@ -24,6 +24,14 @@ Future::Future(PyObject* asyncioEventLoop, std::shared_ptr<::ucxx::Notifier> not
     _handle{asyncioEventLoop == nullptr ? create_python_future()
                                         : create_python_future_with_event_loop(asyncioEventLoop)}
 {
+  if (_handle == nullptr) {
+    // E.g., `asyncio.Future()` on a thread without an event loop. A future without a
+    // handle can't be notified, never return one.
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyErr_Clear();
+    PyGILState_Release(state);
+    throw std::runtime_error("Failed to create the Python asyncio future");
+  }
   Py_XINCREF(_asyncioEventLoop);
 }
 
