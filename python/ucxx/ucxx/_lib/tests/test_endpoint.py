@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
 import multiprocessing as mp
@@ -118,3 +118,37 @@ def test_close_callback(server_close_callback):
     join_processes([client, server], timeout=10)
     terminate_process(client, error_queue=client_error_q)
     terminate_process(server, error_queue=server_error_q)
+
+
+def _create_loopback_endpoint():
+    ctx = ucx_api.UCXContext(
+        feature_flags=(
+            ucx_api.Feature.TAG,
+            ucx_api.Feature.STREAM,
+            ucx_api.Feature.AM,
+        )
+    )
+    worker = ucx_api.UCXWorker(ctx)
+    ep = ucx_api.UCXEndpoint.create_from_worker_address(
+        worker, worker.address, endpoint_error_handling=False
+    )
+    return worker, ep
+
+
+def _progress_until_completed(worker, requests):
+    while not all(r.completed for r in requests):
+        worker.progress()
+    for r in requests:
+        r.check_error()
+
+
+def test_close_twice_returns_none():
+    worker, ep = _create_loopback_endpoint()
+
+    close_request = ep.close()
+    assert isinstance(close_request, ucx_api.UCXRequest)
+
+    # The endpoint is already closing, there is no request to wait for.
+    assert ep.close() is None
+
+    _progress_until_completed(worker, [close_request])

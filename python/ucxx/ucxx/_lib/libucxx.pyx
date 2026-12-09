@@ -973,6 +973,14 @@ cdef class UCXWorker():
         return UCXRequest(<uintptr_t><void*>&req, self._enable_python_future)
 
 
+cdef Request* _get_request(UCXRequest request) except NULL:
+    """Return the C++ request of `request`, raise if it holds none."""
+    cdef Request* req = request._request.get()
+    if req == nullptr:
+        raise RuntimeError("UCXRequest is not initialized")
+    return req
+
+
 async def _wait_python_future(future, check_error) -> None:
     """Await a request's Python future without propagating the future's exception.
 
@@ -1022,7 +1030,8 @@ cdef class UCXRequest():
 
     def __dealloc__(self) -> None:
         with nogil:
-            self._request.get().cancel()
+            if self._request != nullptr:
+                self._request.get().cancel()
             self._request.reset()
 
     @property
@@ -1040,40 +1049,48 @@ cdef class UCXRequest():
     @property
     def completed(self) -> bool:
         cdef bint completed
+        cdef Request* request
 
         if self._completed is True:
             return True
 
+        request = _get_request(self)
         with nogil:
-            completed = self._request.get().isCompleted()
+            completed = request.isCompleted()
 
         return completed
 
     @property
     def status(self) -> ucs_status_t:
         cdef ucs_status_t status
+        cdef Request* request = _get_request(self)
 
         with nogil:
-            status = self._request.get().getStatus()
+            status = request.getStatus()
 
         return status
 
     @property
     def future(self) -> object:
+        """The Python future of the request, `None` if Python futures are disabled."""
         cdef PyObject* future_ptr
+        cdef Request* request = _get_request(self)
 
         with nogil:
-            future_ptr = <PyObject*>self._request.get().getFuture()
+            future_ptr = <PyObject*>request.getFuture()
 
+        if future_ptr == NULL:
+            return None
         return <object>future_ptr
 
     @property
     def recv_buffer(self) -> object:
         cdef shared_ptr[Buffer] buf
         cdef BufferType bufType
+        cdef Request* request = _get_request(self)
 
         with nogil:
-            buf = self._request.get().getRecvBuffer()
+            buf = request.getRecvBuffer()
             bufType = buf.get().getType() if buf != nullptr else BufferType.Invalid
 
         # If buf == NULL, it's not allocated by the request but rather the user
@@ -1085,8 +1102,10 @@ cdef class UCXRequest():
             return _get_host_buffer(<uintptr_t><void*>buf.get())
 
     def check_error(self) -> None:
+        cdef Request* request = _get_request(self)
+
         with nogil:
-            self._request.get().checkError()
+            request.checkError()
 
     async def wait_yield(self) -> None:
         while True:
@@ -1208,11 +1227,14 @@ cdef class UCXBufferRequests:
 
     @property
     def future(self) -> object:
+        """The Python future of the request, `None` if Python futures are disabled."""
         cdef PyObject* future_ptr
 
         with nogil:
             future_ptr = <PyObject*>self._ucxx_request_tag_multi.get().getFuture()
 
+        if future_ptr == NULL:
+            return None
         return <object>future_ptr
 
     @property
@@ -1431,7 +1453,15 @@ cdef class UCXEndpoint():
 
         return alive
 
-    def close(self) -> None:
+    def close(self) -> Optional[UCXRequest]:
+        """Close the endpoint without blocking.
+
+        Returns
+        -------
+        UCXRequest or None
+            The request to wait on for the endpoint to close, or `None` if the
+            endpoint is already closing or closed.
+        """
         cdef shared_ptr[Request] req
         cdef unique_ptr[RequestEndpointCloseBuilder] builder
 
@@ -1442,6 +1472,8 @@ cdef class UCXEndpoint():
             builder.get().pythonFuture(self._enable_python_future)
             req = builder.get().build()
 
+        if req == nullptr:
+            return None
         return UCXRequest(<uintptr_t><void*>&req, self._enable_python_future)
 
     def close_blocking(self, uint64_t period=0, uint64_t max_attempts=1) -> None:
