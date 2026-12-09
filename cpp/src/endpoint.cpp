@@ -101,18 +101,7 @@ void endpointErrorCallback(void* arg, ucp_ep_h ep, ucs_status_t status)
   endpoint->_status = status;
   auto worker       = ::ucxx::getWorker(endpoint->_parent);
   worker->scheduleRequestCancel(endpoint->_inflightRequests->release());
-  {
-    std::lock_guard<std::mutex> lock(endpoint->_mutex);
-    if (endpoint->_closeCallback) {
-      ucxx_debug("ucxx::Endpoint::%s: %p, UCP handle: %p, calling user close callback",
-                 __func__,
-                 endpoint.get(),
-                 ep);
-      endpoint->_closeCallback(status, endpoint->_closeCallbackArg);
-      endpoint->_closeCallback    = nullptr;
-      endpoint->_closeCallbackArg = nullptr;
-    }
-  }
+  endpoint->invokeCloseCallback(status);
 
   // Connection reset and timeout often represent just a normal remote
   // endpoint disconnect, log only in debug mode.
@@ -282,14 +271,7 @@ std::shared_ptr<RequestEndpointClose> Endpoint::closeRequest(
     if (callbackFunction) {
       callbackFunction(status, callbackData);
     }
-    {
-      std::lock_guard<std::mutex> lock(_mutex);
-      if (_closeCallback) {
-        _closeCallback(status, _closeCallbackArg);
-        _closeCallback    = nullptr;
-        _closeCallbackArg = nullptr;
-      }
-    }
+    invokeCloseCallback(status);
   };
 
   auto req = detail::ConstructorFactory::createRequestEndpointClose(
@@ -385,20 +367,53 @@ void Endpoint::closeBlocking(uint64_t period, uint64_t maxAttempts)
     ucp_request_free(status);
   }
 
-  {
-    std::lock_guard<std::mutex> lock(_mutex);
-    if (_closeCallback) {
-      ucxx_debug("ucxx::Endpoint::%s, Endpoint: %p, UCP handle: %p, calling user close callback",
-                 __func__,
-                 this,
-                 _handle);
-      _closeCallback(_status, _closeCallbackArg);
-      _closeCallback    = nullptr;
-      _closeCallbackArg = nullptr;
-    }
-  }
+  invokeCloseCallback(_status);
 
   std::swap(_handle, _originalHandle);
+}
+
+bool Endpoint::isCloseCallbackRunningOnOtherThread() const
+{
+  return _closeCallbackThreadId != std::thread::id{} &&
+         _closeCallbackThreadId != std::this_thread::get_id();
+}
+
+void Endpoint::invokeCloseCallback(ucs_status_t status)
+{
+  EndpointCloseCallbackUserFunction closeCallback{nullptr};
+  EndpointCloseCallbackUserData closeCallbackArg{nullptr};
+  std::thread::id previousThreadId{};
+  {
+    std::unique_lock<std::mutex> lock(_mutex);
+    _closeCallbackFinished.wait(lock, [this]() { return !isCloseCallbackRunningOnOtherThread(); });
+    if (!_closeCallback) {
+      return;
+    }
+    closeCallback    = std::exchange(_closeCallback, nullptr);
+    closeCallbackArg = std::exchange(_closeCallbackArg, nullptr);
+    // Nested invocations happen only on the same thread, restore its ID when returning.
+    previousThreadId = std::exchange(_closeCallbackThreadId, std::this_thread::get_id());
+  }
+
+  auto finishCloseCallback = [this, &previousThreadId]() {
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      _closeCallbackThreadId = previousThreadId;
+    }
+    _closeCallbackFinished.notify_all();
+  };
+
+  ucxx_debug("ucxx::Endpoint::%s, Endpoint: %p, UCP handle: %p, calling user close callback",
+             __func__,
+             this,
+             _handle);
+  try {
+    closeCallback(status, closeCallbackArg);
+  } catch (...) {
+    finishCloseCallback();
+    throw;
+  }
+  finishCloseCallback();
 }
 
 ucp_ep_h Endpoint::getHandle() { return _handle; }
@@ -430,7 +445,8 @@ void Endpoint::raiseOnError()
 void Endpoint::setCloseCallback(EndpointCloseCallbackUserFunction closeCallback,
                                 EndpointCloseCallbackUserData closeCallbackArg)
 {
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
+  _closeCallbackFinished.wait(lock, [this]() { return !isCloseCallbackRunningOnOtherThread(); });
 
   if (_closing.load() && closeCallback != nullptr && closeCallbackArg != nullptr) {
     throw std::runtime_error("Endpoint is closing or has already closed.");

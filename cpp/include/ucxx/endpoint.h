@@ -6,8 +6,11 @@
 
 #include <netdb.h>
 
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <ucp/api/ucp.h>
@@ -81,7 +84,9 @@ class Endpoint : public Component {
   std::atomic<bool> _closing{false};     ///< Prevent calling close multiple concurrent times.
   EndpointCloseCallbackUserFunction _closeCallback{nullptr};  ///< Close callback to call
   EndpointCloseCallbackUserData _closeCallbackArg{
-    nullptr};  ///< Argument to be passed to close callback
+    nullptr};                                        ///< Argument to be passed to close callback
+  std::thread::id _closeCallbackThreadId{};          ///< Thread running the close callback, if any
+  std::condition_variable _closeCallbackFinished{};  ///< Notified when the close callback returns
 
   /**
    * @brief Private constructor of `ucxx::Endpoint`.
@@ -150,6 +155,26 @@ class Endpoint : public Component {
     const bool enablePythonFuture,
     EndpointCloseCallbackUserFunction callbackFunction,
     EndpointCloseCallbackUserData callbackData);
+
+  /**
+   * @brief Whether a thread other than the caller is running the close callback.
+   *
+   * Must be called with `_mutex` held.
+   *
+   * @returns `true` if another thread is running the close callback, `false` otherwise.
+   */
+  [[nodiscard]] bool isCloseCallbackRunningOnOtherThread() const;
+
+  /**
+   * @brief Invoke and clear the close callback registered with `setCloseCallback()`.
+   *
+   * The callback is moved out of the endpoint while holding `_mutex` and invoked after
+   * releasing it, so the callback may call back into the endpoint, e.g., to remove itself
+   * or to close the endpoint.
+   *
+   * @param[in] status  the status to pass to the close callback.
+   */
+  void invokeCloseCallback(ucs_status_t status);
 
   /**
    * @brief The error callback registered at endpoint creation time.
@@ -292,6 +317,12 @@ class Endpoint : public Component {
    * successfully after completing and disconnecting from the remote endpoint, but more
    * importantly when any error occurs, allowing the application to be notified immediately
    * after such an event occurred.
+   *
+   * The callback is called at most once, without any endpoint lock held, so it may itself
+   * call `setCloseCallback()` or close the endpoint. If the callback is running on another
+   * thread when this method is called, this method blocks until the callback returns, thus
+   * after this method returns the previously registered callback is guaranteed not to be
+   * running nor to run later. When called from within the callback itself it does not wait.
    *
    * @throws  std::runtime_error  if the endpoint is closing or has already closed and this
    *                              is not removing the close callback (setting both
