@@ -239,3 +239,23 @@ def test_tag_send_recv_contiguous(order):
     _progress_until_completed(worker, requests)
 
     np.testing.assert_array_equal(recv_data, send_data)
+
+
+def test_tag_send_recv_cupy_size_one_dimension():
+    """The stride of a dimension of size 1 does not affect contiguity, CuPy reports
+    a stride of 0 for a new axis of an F-contiguous array."""
+    cupy = pytest.importorskip("cupy")
+    worker, ep = _create_loopback_endpoint()
+    send_data = cupy.asfortranarray(cupy.arange(12, dtype="u8").reshape(3, 4))[
+        :, None, :
+    ]
+    recv_data = cupy.zeros((3, 4), dtype="u8", order="F")[:, None, :]
+    assert send_data.__cuda_array_interface__["strides"] == (8, 0, 24)
+
+    requests = [
+        ep.tag_recv(Array(recv_data), ucx_api.UCXXTag(0)),
+        ep.tag_send(Array(send_data), ucx_api.UCXXTag(0)),
+    ]
+    _progress_until_completed(worker, requests)
+
+    cupy.testing.assert_array_equal(recv_data, send_data)
