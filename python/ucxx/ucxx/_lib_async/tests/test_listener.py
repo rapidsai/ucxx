@@ -339,6 +339,43 @@ async def test_listener_handler_closes_endpoint_on_peer_info_error(monkeypatch, 
     assert endpoint.close_blocking_calls == 1
 
 
+class _ConnectionRequestWithoutError(_ConnectionRequest):
+    def raise_on_error(self):
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint_error", [True, False])
+async def test_listener_handler_closes_endpoint_on_truncated_peer_info(
+    monkeypatch, endpoint_error
+):
+    async def truncated_peer_info_exchange(*args, **kwargs):
+        raise ucxx.exceptions.UCXMessageTruncatedError("peer info truncated")
+
+    def callback(ep):
+        pytest.fail("listener callback must not run")
+
+    monkeypatch.setattr(
+        listener_mod,
+        "exchange_peer_info",
+        truncated_peer_info_exchange,
+    )
+
+    ctx = _Context()
+    endpoint = (
+        _ConnectionRequest() if endpoint_error else _ConnectionRequestWithoutError()
+    )
+    await listener_mod._listener_handler_coroutine(
+        conn_request=endpoint,
+        ctx_ref=weakref.ref(ctx),
+        func=callback,
+        endpoint_error_handling=True,
+        connect_timeout=1,
+    )
+
+    assert endpoint.close_blocking_calls == 1
+
+
 @pytest.mark.asyncio
 async def test_listener_handler_closes_endpoint_on_peer_info_timeout(monkeypatch):
     """A client that never exchanges peer info must not leave the server endpoint

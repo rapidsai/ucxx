@@ -216,6 +216,10 @@ async def _listener_handler_coroutine(
                 # exchanging peer info, in that case we should raise the endpoint
                 # error instead.
                 endpoint.raise_on_error()
+                # Without an endpoint error, close it here too, so that a failed
+                # exchange never leaves it open. The truncated receive completed, so
+                # there is nothing to cancel.
+                endpoint.close_blocking(period=10**10, max_attempts=1)
                 return
         except BaseException:
             # Close the endpoint now, cancelling a pending exchange that would
