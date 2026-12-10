@@ -90,7 +90,7 @@ TEST(ContextTest, MtWorkersShared)
   ASSERT_EQ(attr.thread_mode, UCS_THREAD_MODE_MULTI);
 }
 
-TEST_P(ContextTestCudaSupport, FalseWithoutCudaMemoryType)
+TEST_P(ContextTestCudaSupport, MatchesCudaMemoryType)
 {
   auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
                    .configMap({{"TLS", GetParam()}})
@@ -100,6 +100,8 @@ TEST_P(ContextTestCudaSupport, FalseWithoutCudaMemoryType)
   ASSERT_EQ(ucp_context_query(context->getHandle(), &attr), UCS_OK);
   if (!(attr.memory_types & UCS_BIT(UCS_MEMORY_TYPE_CUDA))) {
     ASSERT_FALSE(context->hasCudaSupport());
+  } else if (GetParam() == "all" || GetParam() == "^cuda_ipc") {
+    ASSERT_TRUE(context->hasCudaSupport());
   }
 }
 
