@@ -53,7 +53,7 @@ Worker::Worker(std::shared_ptr<Context> context,
 
   ucp_worker_attr_t workerAttr = {.field_mask = UCP_WORKER_ATTR_FIELD_THREAD_MODE};
   if (ucp_worker_query(_handle, &workerAttr) == UCS_OK &&
-      workerAttr.thread_mode < UCS_THREAD_MODE_MULTI) {
+      workerAttr.thread_mode != UCS_THREAD_MODE_MULTI) {
     ucxx_warn(
       "ucxx::Worker created: %p, UCP handle: %p, requested UCS_THREAD_MODE_MULTI but UCX "
       "granted thread mode %d (UCX built without multi-thread support?), concurrent calls into "
