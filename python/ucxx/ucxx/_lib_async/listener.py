@@ -225,6 +225,12 @@ async def _listener_handler_coroutine(
             # Close the endpoint now, cancelling a pending exchange that would
             # otherwise write into its buffers after they are freed, see
             # `ApplicationContext.create_endpoint()`.
+            #
+            # Note this blocks the event loop, also when the handler is cancelled
+            # (`asyncio.CancelledError`), stalling the handlers of other connections.
+            # It normally takes milliseconds, but if the progress thread does not
+            # service the close it may block for the timeouts of cancelling in-flight
+            # requests and of the close itself, tens of seconds in the worst case.
             endpoint.close_blocking(period=10**10, max_attempts=1)
             raise
         tags = {
