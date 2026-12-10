@@ -419,6 +419,7 @@ cdef extern from "<ucxx/request_tag_multi.h>" namespace "ucxx" nogil:
         ucs_status_t getStatus()
         void checkError() except +raise_py_error
         void* getFuture() except +raise_py_error
+        void cancel()
 
 
 cdef extern from "<ucxx/utils/python.h>" namespace "ucxx::utils" nogil:

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
+import asyncio
+
 import pytest
 
 import ucxx
@@ -38,6 +40,32 @@ def make_echo_server():
         await ep.close()
 
     return echo_server
+
+
+@pytest.mark.asyncio
+async def test_recv_multi_timeout_does_not_consume_next_message():
+    send_msg = [np.arange(16, dtype=np.uint8), np.arange(32, dtype=np.uint8)]
+    recv_abandoned = asyncio.Event()
+    received = []
+
+    async def server(ep):
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(ep.recv_multi(), 0.1)
+        recv_abandoned.set()
+        # Hangs if the abandoned receive consumed the header of the message.
+        received.extend(await asyncio.wait_for(ep.recv_multi(), 10))
+        await recv_close_receipt(ep)
+
+    listener = ucxx.create_listener(server)
+    client = await ucxx.create_endpoint(ucxx.get_address(), listener.port)
+    await recv_abandoned.wait()
+    await client.send_multi(send_msg)
+    await send_close_receipt(client)
+    await wait_listener_client_handlers(listener)
+
+    assert len(received) == len(send_msg)
+    for r, s in zip(received, send_msg):
+        np.testing.assert_array_equal(r, s)
 
 
 @pytest.mark.asyncio

@@ -143,6 +143,17 @@ class RequestTagMulti : public Request {
    */
   void send();
 
+  /**
+   * @brief Complete a receive request with an error.
+   *
+   * Cancel all posted child requests and complete the request with `status`, unless it
+   * has already completed. Entries in `_bufferRequests` whose request was never posted
+   * are removed.
+   *
+   * @param[in] status the error status to complete the request with.
+   */
+  void completeRecvWithError(ucs_status_t status);
+
  public:
   // Allow internal construction without exposing factory functions.
   friend class detail::ConstructorFactory;
@@ -185,8 +196,11 @@ class RequestTagMulti : public Request {
    *
    * When called, the callback receives a single argument, the status of the current request.
    *
+   * This runs as a UCP completion callback and never throws: a failed header receive or
+   * any error while handling the received header(s), such as a malformed header or a frame
+   * that cannot be allocated, completes the request with an error status instead.
+   *
    * @param[in] status the status of the request being completed.
-   * @throws std::runtime_error if called by a send request.
    */
   void recvCallback(ucs_status_t status);
 
