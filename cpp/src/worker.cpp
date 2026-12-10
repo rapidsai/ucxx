@@ -51,6 +51,18 @@ Worker::Worker(std::shared_ptr<Context> context,
                                 .thread_mode = UCS_THREAD_MODE_MULTI};
   utils::ucsErrorThrow(ucp_worker_create(context->getHandle(), &params, &_handle));
 
+  ucp_worker_attr_t workerAttr = {.field_mask = UCP_WORKER_ATTR_FIELD_THREAD_MODE};
+  if (ucp_worker_query(_handle, &workerAttr) == UCS_OK &&
+      workerAttr.thread_mode != UCS_THREAD_MODE_MULTI) {
+    ucxx_warn(
+      "ucxx::Worker created: %p, UCP handle: %p, requested UCS_THREAD_MODE_MULTI but UCX "
+      "granted thread mode %d (UCX built without multi-thread support?), concurrent calls into "
+      "the worker from multiple threads are unsafe",
+      this,
+      _handle,
+      static_cast<int>(workerAttr.thread_mode));
+  }
+
   _delayedSubmissionCollection =
     std::make_shared<DelayedSubmissionCollection>(enableDelayedSubmission);
 

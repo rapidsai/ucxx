@@ -146,12 +146,17 @@ class Context : public Component {
    *
    * Query whether the UCP context has CUDA support available. This is a done through a
    * combination of verifying whether CUDA memory support is available and `UCX_TLS` allows
-   * CUDA to be enabled, essentially `UCX_TLS` must explicitly be one of the following:
+   * CUDA to be enabled. First, UCX must detect the CUDA memory type, which requires the
+   * `cuda_copy` transport to be enabled (e.g. by `cuda_copy`, `cuda` or `all`). Second,
+   * `UCX_TLS` must explicitly be one of the following:
    *
    * 1. Exactly `all`;
    * 2. Contain a field starting with `cuda`;
    * 3. Start with `^` (disable all listed transports) and _NOT_ contain a field named
    *    either `cuda` or `cuda_copy`.
+   *
+   * For example, `UCX_TLS=tcp,cuda_ipc` matches rule 2 but CUDA support is not available,
+   * because without `cuda_copy` UCX does not detect the CUDA memory type.
    *
    * @return Whether CUDA support is available.
    */
