@@ -339,6 +339,96 @@ TEST(RequestCancellationTest, CancelBeforeDelayedSubmission)
   EXPECT_EQ(statusBeforeSubmission, UCS_ERR_CANCELED);
 }
 
+// A cancelation scheduled on the progress thread after its last `Worker::progress()` call,
+// while `stopProgressThread()` waits for it to exit, must still run before
+// `stopProgressThread()` returns.
+TEST(RequestCancellationTest, CancelScheduledWhileStoppingProgressThread)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
+  auto worker  = ucxx::workerBuilder(context).build();
+
+  ProgressThreadStartBarrier barrier{};
+  // Non-owning, `barrier` outlives the progress thread.
+  worker->setProgressThreadStartCallback(waitForProgressThreadRelease,
+                                         std::shared_ptr<void>(std::shared_ptr<void>{}, &barrier));
+  worker->startProgressThread(true);
+  {
+    std::unique_lock<std::mutex> lock(barrier.mutex);
+    barrier.condition.wait(lock, [&barrier]() { return barrier.started; });
+  }
+
+  int recvBuffer{0};
+  auto recv =
+    worker->tagRecvBuilder(&recvBuffer, sizeof(recvBuffer), ucxx::Tag{0}, ucxx::TagMaskFull)
+      .build();
+
+  // A generic callback that holds the progress thread until released.
+  struct Gate {
+    std::atomic<bool> entered{false};
+    std::atomic<bool> released{false};
+  };
+  auto holdProgressThread = [](Gate& gate) {
+    return [&gate]() {
+      gate.entered.store(true);
+      while (!gate.released.load()) {
+        std::this_thread::yield();
+      }
+    };
+  };
+  auto waitEntered = [](Gate& gate) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!gate.entered.load() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    return gate.entered.load();
+  };
+  constexpr uint64_t registerTimeoutNs = 10000000000;
+  Gate firstPre{}, lastPost{};
+
+  // `stopProgressThread()` waits for a pre-progress callback, then registers a
+  // post-progress callback that ends the progress loop. Register `firstPre` after the
+  // former, so both run in the first iteration, while the progress thread is held at start.
+  std::thread stopper([&worker]() { worker->stopProgressThread(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::thread preHolder([&]() {
+    std::ignore = worker->registerGenericPre(holdProgressThread(firstPre), registerTimeoutNs);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  {
+    std::lock_guard<std::mutex> lock(barrier.mutex);
+    barrier.released = true;
+  }
+  barrier.condition.notify_one();
+
+  // While `firstPre` holds the progress thread, `stopProgressThread()` registers its
+  // post-progress callback. Register `lastPost` too, so both run after the first iteration's
+  // `progress()` call, which is then the last one.
+  EXPECT_TRUE(waitEntered(firstPre));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::thread postHolder([&]() {
+    std::ignore = worker->registerGenericPost(holdProgressThread(lastPost), registerTimeoutNs);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  firstPre.released.store(true);
+
+  // The progress thread is still running, so the cancelation is scheduled on it, but it
+  // won't call `progress()` again.
+  EXPECT_TRUE(waitEntered(lastPost));
+  recv->cancel();
+  lastPost.released.store(true);
+
+  stopper.join();
+  preHolder.join();
+  postHolder.join();
+
+  EXPECT_EQ(recv->getStatus(), UCS_ERR_CANCELED);
+
+  // Complete the request if the cancelation was left scheduled.
+  while (!recv->isCompleted()) {
+    worker->progress();
+  }
+}
+
 // Cancel a tag receive from the main thread while the progress thread, holding the UCP
 // worker lock inside a completion callback, is about to complete that same receive.
 void cancelWhileProgressThreadCompletesRequest()

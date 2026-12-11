@@ -553,6 +553,10 @@ void Worker::stopProgressThreadNoWarn()
   _progressThread.stop();
   _progressThreadRunning.store(false, std::memory_order_release);
   _progressThreadId.store(std::thread::id(), std::memory_order_release);
+
+  // Requests scheduled to be canceled after the progress thread's last `progress()` call
+  // would otherwise be canceled only on the next `progress()` call, cancel them now.
+  cancelInflightRequests();
 }
 
 void Worker::stopProgressThread()
