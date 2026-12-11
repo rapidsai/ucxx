@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
+import asyncio
 import functools
 
 import pytest
@@ -187,5 +188,51 @@ async def test_send_recv_obj_numpy():
     await client.send_obj(msg)
     got = await client.recv_obj(allocator=allocator)
     assert msg == got
+    await send_close_receipt(client)
+    await wait_listener_client_handlers(listener)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("array_type", ["numpy", "cupy"])
+async def test_send_recv_non_contiguous_raises(array_type):
+    if array_type == "cupy":
+        xp = pytest.importorskip("cupy")
+    else:
+        xp = np
+
+    async def server(ep):
+        await recv_close_receipt(ep)
+
+    listener = ucxx.create_listener(server)
+    client = await ucxx.create_endpoint(ucxx.get_address(), listener.port)
+
+    data = xp.arange(16, dtype="u8")
+    for view in (data[::-1], data[::2]):
+        with pytest.raises(ValueError, match="contiguous"):
+            await client.send(view)
+        with pytest.raises(ValueError, match="contiguous"):
+            await client.send_multi((view,))
+        with pytest.raises(ValueError, match="contiguous"):
+            await client.am_send(view)
+        with pytest.raises(ValueError, match="contiguous"):
+            # No message is sent, the timeout only prevents hanging if not raised.
+            await asyncio.wait_for(client.recv(view), 10)
+
+    await send_close_receipt(client)
+    await wait_listener_client_handlers(listener)
+
+
+@pytest.mark.asyncio
+async def test_recv_read_only_raises():
+    async def server(ep):
+        await recv_close_receipt(ep)
+
+    listener = ucxx.create_listener(server)
+    client = await ucxx.create_endpoint(ucxx.get_address(), listener.port)
+
+    with pytest.raises(ValueError, match="read-only"):
+        # No message is sent, the timeout only prevents hanging if not raised.
+        await asyncio.wait_for(client.recv(bytes(16)), 10)
+
     await send_close_receipt(client)
     await wait_listener_client_handlers(listener)

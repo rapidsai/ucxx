@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2022-2023, NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
 import os
@@ -60,7 +60,9 @@ def test_init_invalid_option():
         ucx_api.UCXContext(options)
 
 
-@pytest.mark.parametrize("feature_flag", [ucx_api.Feature.TAG, ucx_api.Feature.STREAM])
+@pytest.mark.parametrize(
+    "feature_flag", [ucx_api.Feature.TAG, ucx_api.Feature.STREAM, ucx_api.Feature.AM]
+)
 def test_feature_flags_mismatch(feature_flag):
     ctx = ucx_api.UCXContext(feature_flags=(feature_flag,))
     worker = ucx_api.UCXWorker(ctx)
@@ -78,6 +80,27 @@ def test_feature_flags_mismatch(feature_flag):
             ValueError, match="UCXContext must be created with `Feature.TAG`"
         ):
             ep.tag_recv(msg, tag=ucx_api.UCXXTag(0))
+        with pytest.raises(
+            ValueError, match="UCXContext must be created with `Feature.TAG`"
+        ):
+            ep.tag_send_multi((msg,), tag=ucx_api.UCXXTag(0))
+        with pytest.raises(
+            ValueError, match="UCXContext must be created with `Feature.TAG`"
+        ):
+            ep.tag_recv_multi(tag=ucx_api.UCXXTag(0))
+    if feature_flag != ucx_api.Feature.AM:
+        with pytest.raises(
+            ValueError, match="UCXContext must be created with `Feature.AM`"
+        ):
+            ep.am_send(msg)
+        with pytest.raises(
+            ValueError, match="UCXContext must be created with `Feature.AM`"
+        ):
+            ep.am_recv()
+        with pytest.raises(
+            ValueError, match="UCXContext must be created with `Feature.AM`"
+        ):
+            ep.am_probe()
     if feature_flag != ucx_api.Feature.STREAM:
         with pytest.raises(
             ValueError, match="UCXContext must be created with `Feature.STREAM`"
