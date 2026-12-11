@@ -647,13 +647,25 @@ void Worker::scheduleRequestCancel(TrackedRequests trackedRequests)
       trackedRequests.inflight.size() + trackedRequests.canceling.size());
     _inflightRequestsToCancel->merge(std::move(trackedRequests));
   }
+
+  // Wake up a blocking progress thread so it runs the scheduled cancelation.
+  if (isProgressThreadRunning() && !_progressThreadPollingMode.load(std::memory_order_acquire) &&
+      std::this_thread::get_id() != getProgressThreadId()) {
+    signal();
+  }
 }
 
 std::shared_ptr<Request> Worker::registerInflightRequest(std::shared_ptr<Request> request)
 {
-  if (!request->isCompleted()) {
+  // Insert before checking for completion: `Request::setStatus()` may remove the request
+  // concurrently, before it was inserted.
+  {
     std::lock_guard<std::mutex> lock(_inflightRequestsMutex);
     _inflightRequests->insert(request);
+  }
+  if (request->isCompleted()) {
+    std::lock_guard<std::mutex> lock(_inflightRequestsMutex);
+    _inflightRequests->remove(request);
   }
 
   return request;

@@ -3,14 +3,18 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <ucp/api/ucp.h>
 #include <ucs/type/status.h>
+#include <unistd.h>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -333,6 +337,260 @@ TEST(RequestCancellationTest, CancelBeforeDelayedSubmission)
 
   EXPECT_TRUE(completedBeforeSubmission);
   EXPECT_EQ(statusBeforeSubmission, UCS_ERR_CANCELED);
+}
+
+// Cancel a tag receive from the main thread while the progress thread, holding the UCP
+// worker lock inside a completion callback, is about to complete that same receive.
+void cancelWhileProgressThreadCompletesRequest()
+{
+  // TCP delivers both messages sent below from the socket buffer in a single progress call.
+  auto context =
+    ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).configMap({{"TLS", "tcp"}}).build();
+  auto recvWorker = ucxx::workerBuilder(context).build();
+  auto sendWorker = ucxx::workerBuilder(context).build();
+  auto ep         = sendWorker->endpointBuilder(recvWorker->addressBuilder().build()).build();
+
+  auto progressBoth = [&recvWorker, &sendWorker]() {
+    recvWorker->progress();
+    sendWorker->progress();
+  };
+
+  // Complete endpoint wireup before the actual test.
+  int warmupSendBuffer{0}, warmupRecvBuffer{0};
+  std::vector<std::shared_ptr<ucxx::Request>> warmup{
+    recvWorker
+      ->tagRecvBuilder(&warmupRecvBuffer, sizeof(warmupRecvBuffer), ucxx::Tag{2}, ucxx::TagMaskFull)
+      .build(),
+    ep->tagSendBuilder(&warmupSendBuffer, sizeof(warmupSendBuffer), ucxx::Tag{2}).build()};
+  waitRequests(recvWorker, warmup, progressBoth);
+
+  int targetSendBuffer{42}, targetRecvBuffer{0};
+  int triggerSendBuffer{1}, triggerRecvBuffer{0};
+  std::atomic<bool> inTriggerCallback{false};
+
+  auto target =
+    recvWorker
+      ->tagRecvBuilder(&targetRecvBuffer, sizeof(targetRecvBuffer), ucxx::Tag{1}, ucxx::TagMaskFull)
+      .build();
+  auto trigger =
+    recvWorker
+      ->tagRecvBuilder(
+        &triggerRecvBuffer, sizeof(triggerRecvBuffer), ucxx::Tag{0}, ucxx::TagMaskFull)
+      .callbackFunction([&inTriggerCallback](ucs_status_t, ucxx::RequestCallbackUserData) {
+        // Runs on the progress thread with the UCP worker lock held. Give the main thread
+        // time to enter `target->cancel()`; the progress thread then delivers the message
+        // for `target`, which arrived together with this one, before releasing the lock.
+        inTriggerCallback.store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      })
+      .build();
+
+  // Both messages are sent before the receiver progresses, so one progress call on the
+  // receiver delivers both.
+  std::vector<std::shared_ptr<ucxx::Request>> sends{
+    ep->tagSendBuilder(&triggerSendBuffer, sizeof(triggerSendBuffer), ucxx::Tag{0}).build(),
+    ep->tagSendBuilder(&targetSendBuffer, sizeof(targetSendBuffer), ucxx::Tag{1}).build()};
+  waitRequests(sendWorker, sends, [&sendWorker]() { sendWorker->progress(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  recvWorker->startProgressThread(true);
+  while (!inTriggerCallback.load()) {
+    std::this_thread::yield();
+  }
+  target->cancel();
+
+  while (!target->isCompleted() || !trigger->isCompleted()) {
+    std::this_thread::yield();
+  }
+  recvWorker->stopProgressThread();
+
+  if (target->getStatus() != UCS_OK && target->getStatus() != UCS_ERR_CANCELED) {
+    std::_Exit(2);
+  }
+}
+
+// `Request::cancel()` must not call into UCP while holding the request
+// mutex off the progress thread, as UCP completion callbacks take that mutex under the
+// UCP worker lock.
+
+TEST(RequestCancellationTest, CancelWhileProgressThreadCompletesRequest)
+{
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+    {
+      alarm(20);  // A deadlock terminates the child with SIGALRM.
+      cancelWhileProgressThreadCompletesRequest();
+      std::_Exit(0);
+    },
+    ::testing::ExitedWithCode(0),
+    "");
+}
+
+// Query the endpoint's count of requests being canceled while one of those requests
+// completes on the progress thread and its completion callback posts a new request.
+void cancelingSizeWhileCanceledRequestCompletes()
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
+                   .configMap({{"RNDV_THRESH", "8192"}})
+                   .build();
+  auto recvWorker = ucxx::workerBuilder(context).build();
+  auto sendWorker = ucxx::workerBuilder(context).build();
+  auto ep         = sendWorker->endpointBuilder(recvWorker->addressBuilder().build()).build();
+  sendWorker->startProgressThread(true);
+
+  std::vector<int> sendBuffer(1 << 18, 1), recvBuffer(sendBuffer.size());
+  const size_t size = sendBuffer.size() * sizeof(int);
+  int followUpBuffer{2};
+  std::atomic<bool> inSendCallback{false};
+  std::atomic<bool> followUpPosted{false};
+
+  auto send =
+    ep->tagSendBuilder(sendBuffer.data(), size, ucxx::Tag{0})
+      .callbackFunction([&](ucs_status_t, ucxx::RequestCallbackUserData) {
+        // Runs on the progress thread while the request's mutex is held. Give the main
+        // thread time to enter `getCancelingSize()`, then post a new request on the endpoint.
+        inSendCallback.store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::ignore =
+          ep->tagSendBuilder(&followUpBuffer, sizeof(followUpBuffer), ucxx::Tag{1}).build();
+        followUpPosted.store(true);
+      })
+      .build();
+
+  // A rendezvous send can't be canceled before the receiver matches it, so it remains
+  // tracked as being canceled.
+  std::ignore = ep->cancelInflightRequests();
+
+  auto recv =
+    recvWorker->tagRecvBuilder(recvBuffer.data(), size, ucxx::Tag{0}, ucxx::TagMaskFull).build();
+  while (!inSendCallback.load()) {
+    recvWorker->progress();
+  }
+  std::ignore = ep->getCancelingSize();
+
+  while (!recv->isCompleted() || !send->isCompleted() || !followUpPosted.load()) {
+    recvWorker->progress();
+  }
+  sendWorker->stopProgressThread();
+}
+
+// `InflightRequests` must not hold its mutex while taking a request's
+// mutex, as `Request::setStatus()` takes them in the opposite order.
+TEST(InflightRequestsTest, CancelingSizeWhileCanceledRequestCompletes)
+{
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+    {
+      alarm(20);  // A deadlock terminates the child with SIGALRM.
+      cancelingSizeWhileCanceledRequestCompletes();
+      std::_Exit(0);
+    },
+    ::testing::ExitedWithCode(0),
+    "");
+}
+
+// A request completing on the progress thread while the endpoint
+// registers it as inflight must not be left in the endpoint's inflight set, where it would
+// remain referenced until the endpoint is closed.
+TEST(EndpointInflightRequestsTest, CompletedRequestsAreNotLeftInflight)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
+  auto worker  = ucxx::workerBuilder(context).delayedSubmission(true).build();
+  auto ep      = worker->endpointBuilder(worker->addressBuilder().build()).build();
+  worker->startProgressThread(true);
+
+  // Several threads contend on the endpoint's inflight set, widening the window between
+  // the completion check and the insertion in `Endpoint::registerInflightRequest()`, while
+  // delayed submission lets the progress thread submit and complete each request.
+  constexpr size_t numThreads = 8;
+  constexpr size_t iterations = 2000;
+  int recvBuffer{0};
+  std::vector<std::vector<std::weak_ptr<ucxx::Request>>> requests(numThreads);
+  std::vector<std::thread> threads;
+  for (size_t t = 0; t < numThreads; ++t) {
+    threads.emplace_back([&ep, &requests, &recvBuffer, t]() {
+      int sendBuffer{1};
+      for (size_t i = 0; i < iterations; ++i) {
+        auto recv =
+          ep->tagRecvBuilder(&recvBuffer, sizeof(recvBuffer), ucxx::Tag{t}, ucxx::TagMaskFull)
+            .build();
+        auto send = ep->tagSendBuilder(&sendBuffer, sizeof(sendBuffer), ucxx::Tag{t}).build();
+        while (!recv->isCompleted() || !send->isCompleted()) {
+          std::this_thread::yield();
+        }
+        requests[t].push_back(recv);
+        requests[t].push_back(send);
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+
+  // Ensure the progress thread released its references to submitted requests.
+  ASSERT_TRUE(worker->registerGenericPre([]() {}));
+  ASSERT_TRUE(worker->registerGenericPost([]() {}));
+
+  size_t leftInflight = 0;
+  for (const auto& threadRequests : requests) {
+    leftInflight += std::count_if(threadRequests.begin(),
+                                  threadRequests.end(),
+                                  [](const auto& request) { return !request.expired(); });
+  }
+  worker->stopProgressThread();
+
+  EXPECT_EQ(leftInflight, 0);
+}
+
+// A request canceled with the non-blocking
+// `Endpoint::cancelInflightRequests()` that completes later must not stay referenced by
+// the endpoint until `getCancelingSize()` is called.
+TEST(EndpointInflightRequestsTest, CanceledRequestIsReleasedOnCompletion)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
+  auto worker  = ucxx::workerBuilder(context).build();
+  auto ep      = worker->endpointBuilder(worker->addressBuilder().build()).build();
+  worker->startProgressThread(true);
+
+  // Keep the progress thread busy, so the cancelation that `Request::cancel()` schedules on
+  // it runs only after `cancelInflightRequests()` returned with the request in progress.
+  std::atomic<bool> progressThreadBlocked{false};
+  std::atomic<bool> releaseProgressThread{false};
+  std::thread blocker([&worker, &progressThreadBlocked, &releaseProgressThread]() {
+    std::ignore = worker->registerGenericPre([&progressThreadBlocked, &releaseProgressThread]() {
+      progressThreadBlocked.store(true);
+      while (!releaseProgressThread.load()) {
+        std::this_thread::yield();
+      }
+    });
+  });
+  while (!progressThreadBlocked.load()) {
+    std::this_thread::yield();
+  }
+
+  int recvBuffer{0};
+  auto recv =
+    ep->tagRecvBuilder(&recvBuffer, sizeof(recvBuffer), ucxx::Tag{0}, ucxx::TagMaskFull).build();
+  std::weak_ptr<ucxx::Request> weakRecv = recv;
+
+  EXPECT_EQ(ep->cancelInflightRequests(), 1);
+  EXPECT_EQ(recv->getStatus(), UCS_INPROGRESS);
+
+  releaseProgressThread.store(true);
+  blocker.join();
+  while (!recv->isCompleted()) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(recv->getStatus(), UCS_ERR_CANCELED);
+
+  // Ensure the progress thread released its references to the request.
+  ASSERT_TRUE(worker->registerGenericPre([]() {}));
+  ASSERT_TRUE(worker->registerGenericPost([]() {}));
+
+  recv.reset();
+  EXPECT_TRUE(weakRecv.expired());
+
+  worker->stopProgressThread();
 }
 
 TEST_P(RequestTest, ProgressAm)

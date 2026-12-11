@@ -30,6 +30,7 @@ void InflightRequests::remove(const std::shared_ptr<Request>& request)
 {
   std::lock_guard<std::mutex> lock(_mutex);
   _inflight.erase(request);
+  _canceling.erase(request);
 }
 
 void InflightRequests::merge(TrackedRequests&& trackedRequests)
@@ -51,8 +52,16 @@ size_t InflightRequests::cancelAll()
 {
   decltype(_inflight) toCancel;
   {
+    // Track the requests as canceling before canceling them, in the same critical section
+    // that removes them from `_inflight`, so that `remove()` drops them whenever they
+    // complete.
     std::lock_guard<std::mutex> lock(_mutex);
     toCancel = std::exchange(_inflight, {});
+    for (auto& r : toCancel) {
+      if (r) {
+        _canceling.insert(r);
+      }
+    }
   }
 
   size_t total = toCancel.size();
@@ -68,12 +77,19 @@ size_t InflightRequests::cancelAll()
     }
   }
 
+  // Query request status without holding `_mutex`: `Request::setStatus()` holds the
+  // request's mutex while calling `remove()`, which takes `_mutex`.
+  std::vector<std::shared_ptr<Request>> completed;
+  for (auto& r : toCancel) {
+    if (r && r->getStatus() != UCS_INPROGRESS) {
+      completed.push_back(r);
+    }
+  }
+
   {
     std::lock_guard<std::mutex> lock(_mutex);
-    for (auto& r : toCancel) {
-      if (r && r->getStatus() == UCS_INPROGRESS) {
-        _canceling.insert(r);
-      }
+    for (auto& r : completed) {
+      _canceling.erase(r);
     }
   }
 
@@ -102,14 +118,23 @@ TrackedRequests InflightRequests::release()
 
 size_t InflightRequests::getCancelingSize()
 {
-  std::lock_guard<std::mutex> lock(_mutex);
+  decltype(_canceling) canceling;
+  {
+    std::lock_guard<std::mutex> lock(_mutex);
+    canceling = _canceling;
+  }
 
-  for (auto it = _canceling.begin(); it != _canceling.end();) {
-    if (*it && (*it)->getStatus() != UCS_INPROGRESS) {
-      it = _canceling.erase(it);
-    } else {
-      ++it;
+  // Query request status without holding `_mutex`, see `cancelAll()`.
+  std::vector<std::shared_ptr<Request>> completed;
+  for (auto& r : canceling) {
+    if (r && r->getStatus() != UCS_INPROGRESS) {
+      completed.push_back(r);
     }
+  }
+
+  std::lock_guard<std::mutex> lock(_mutex);
+  for (auto& r : completed) {
+    _canceling.erase(r);
   }
 
   return _canceling.size();

@@ -7,6 +7,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include <ucp/api/ucp.h>
@@ -76,7 +77,7 @@ Request::~Request()
 
 void Request::cancel()
 {
-  std::lock_guard<std::recursive_mutex> lock(_mutex);
+  std::unique_lock<std::recursive_mutex> lock(_mutex);
   if (_status == UCS_INPROGRESS) {
     if (UCS_PTR_IS_ERR(_request)) {
       ucs_status_t status = UCS_PTR_STATUS(_request);
@@ -89,6 +90,9 @@ void Request::cancel()
                        ucs_status_string(status));
     } else {
       ucxx_trace_req_f(_ownerString.c_str(), this, _request, _operationName.c_str(), "canceling");
+      if (scheduleCancelOnProgressThread(&lock)) {
+        return;
+      }
       if (_request != nullptr) {
         ucp_request_cancel(_worker->getHandle(), _request);
       } else {
@@ -104,6 +108,25 @@ void Request::cancel()
                      _status,
                      ucs_status_string(_status));
   }
+}
+
+bool Request::scheduleCancelOnProgressThread(std::unique_lock<std::recursive_mutex>* lock)
+{
+  if (!UCS_PTR_IS_PTR(_request) || !_worker->isProgressThreadRunning() ||
+      std::this_thread::get_id() == _worker->getProgressThreadId()) {
+    return false;
+  }
+
+  ucxx_trace_req_f(_ownerString.c_str(),
+                   this,
+                   _request,
+                   _operationName.c_str(),
+                   "scheduling cancelation on the progress thread");
+  lock->unlock();
+  TrackedRequests trackedRequests{};
+  trackedRequests.inflight.push_back(std::static_pointer_cast<Request>(shared_from_this()));
+  _worker->scheduleRequestCancel(std::move(trackedRequests));
+  return true;
 }
 
 void Request::populateDelayedSubmission()
@@ -214,6 +237,7 @@ void Request::process()
 
 void Request::setStatus(ucs_status_t status)
 {
+  void* ucpRequest = nullptr;
   {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
 
@@ -254,12 +278,15 @@ void Request::setStatus(ucs_status_t status)
       _callback(status, _callbackData);
     }
 
-    // Free the UCP request inside the lock so it is mutually exclusive with
-    // `publishRequest()`/`queryRequestAttributes()` on the submit thread.
+    // Take the UCP request inside the lock so it is mutually exclusive with
+    // `publishRequest()`/`queryRequestAttributes()` on the submit thread, but free it
+    // after releasing the lock, as `ucp_request_free()` takes the UCP worker lock.
     if (UCS_PTR_IS_PTR(_request)) {
-      ucp_request_free(_request);
-      _request = nullptr;
+      ucpRequest = std::exchange(_request, nullptr);
     }
+  }
+  if (ucpRequest != nullptr) {
+    ucp_request_free(ucpRequest);
   }
 }
 
