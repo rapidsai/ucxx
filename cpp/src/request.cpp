@@ -122,6 +122,7 @@ bool Request::scheduleCancelOnProgressThread(std::unique_lock<std::recursive_mut
                    _request,
                    _operationName.c_str(),
                    "scheduling cancelation on the progress thread");
+  // Releases `_mutex` only if the caller holds it exactly once, see `request.h`.
   lock->unlock();
   TrackedRequests trackedRequests{};
   trackedRequests.inflight.push_back(std::static_pointer_cast<Request>(shared_from_this()));

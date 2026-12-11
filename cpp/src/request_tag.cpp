@@ -136,6 +136,9 @@ void RequestTag::cancel()
     return;
   }
 
+  // `Request::cancel()` re-checks the status, and it may schedule the cancelation on the
+  // progress thread, which requires `_mutex` to be held only by its own lock.
+  lock.unlock();
   Request::cancel();
 }
 
@@ -272,6 +275,8 @@ void RequestTag::populateDelayedSubmissionImpl()
 
   process();
   if (_cancelRequested) {
+    // Delayed submission runs on the progress thread, where `Request::cancel()` cancels
+    // inline, so it may be called with `_mutex` held.
     Request::cancel();
   }
 }

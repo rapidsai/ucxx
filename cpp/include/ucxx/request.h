@@ -127,6 +127,11 @@ class Request : public Component {
    * and schedule the request to be canceled by the progress thread via
    * `Worker::scheduleRequestCancel()`.
    *
+   * `_mutex` is recursive and releasing `lock` releases only one level of it, therefore
+   * the caller must hold `_mutex` exactly once, through `lock`: an override of `cancel()`
+   * that holds `_mutex` must release it before calling `Request::cancel()`. This is not
+   * required on the progress thread, where cancelation is never scheduled.
+   *
    * @param[in] lock the lock holding `_mutex`, released if cancelation is scheduled.
    *
    * @returns `true` if cancelation was scheduled and `lock` was released, `false` otherwise.
