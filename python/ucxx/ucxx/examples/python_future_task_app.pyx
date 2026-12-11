@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2023, NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
 # distutils: language = c++
@@ -20,12 +20,15 @@ cdef class PythonFutureTaskApplication():
         with nogil:
             self._application = move(make_unique[Application](asyncio_event_loop_ptr))
 
-    def submit(self, duration=1.0, id=0):
+    def submit(self, duration=1.0, id=0, fail=False):
         cdef double cpp_duration = duration
         cdef long long cpp_id = id
+        cdef bint cpp_fail = fail
         cdef PyObject* future_ptr
 
         with nogil:
-            future_ptr = self._application.get().submit(cpp_duration, cpp_id)
+            future_ptr = self._application.get().submit(
+                cpp_duration, cpp_id, cpp_fail
+            )
 
         return <object>future_ptr

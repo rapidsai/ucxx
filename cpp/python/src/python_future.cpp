@@ -24,6 +24,14 @@ Future::Future(PyObject* asyncioEventLoop, std::shared_ptr<::ucxx::Notifier> not
     _handle{asyncioEventLoop == nullptr ? create_python_future()
                                         : create_python_future_with_event_loop(asyncioEventLoop)}
 {
+  if (_handle == nullptr) {
+    // E.g., `asyncio.Future()` on a thread without an event loop. A future without a
+    // handle can't be notified, never return one.
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyErr_Clear();
+    PyGILState_Release(state);
+    throw std::runtime_error("Failed to create the Python asyncio future");
+  }
   Py_XINCREF(_asyncioEventLoop);
 }
 
@@ -62,24 +70,28 @@ void Future::set(ucs_status_t status)
                  this,
                  _handle,
                  ucs_status_string(status));
+  // The result is a new reference, e.g., to the `call_soon_threadsafe()` handle.
+  PyObject* result       = nullptr;
+  PyGILState_STATE state = PyGILState_Ensure();
   if (status == UCS_OK) {
     if (_asyncioEventLoop == nullptr) {
-      std::ignore = future_set_result(_handle, Py_True);
+      result = future_set_result(_handle, Py_True);
     } else {
-      std::ignore = future_set_result_with_event_loop(_asyncioEventLoop, _handle, Py_True);
+      result = future_set_result_with_event_loop(_asyncioEventLoop, _handle, Py_True);
     }
   } else {
     if (_asyncioEventLoop == nullptr) {
-      std::ignore = future_set_exception(
+      result = future_set_exception(
         _handle, get_python_exception_from_ucs_status(status), ucs_status_string(status));
     } else {
-      std::ignore =
-        future_set_exception_with_event_loop(_asyncioEventLoop,
-                                             _handle,
-                                             get_python_exception_from_ucs_status(status),
-                                             ucs_status_string(status));
+      result = future_set_exception_with_event_loop(_asyncioEventLoop,
+                                                    _handle,
+                                                    get_python_exception_from_ucs_status(status),
+                                                    ucs_status_string(status));
     }
   }
+  Py_XDECREF(result);
+  PyGILState_Release(state);
 }
 
 void Future::notify(ucs_status_t status)
