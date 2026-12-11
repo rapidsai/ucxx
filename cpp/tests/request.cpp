@@ -63,6 +63,23 @@ void waitForProgressThreadRelease(std::shared_ptr<void> data)
   barrier.condition.wait(lock, [&barrier]() { return barrier.released; });
 }
 
+// Set the death test style, which applies to the whole process, and restore the previous
+// one when going out of scope.
+class ScopedDeathTestStyle {
+ public:
+  explicit ScopedDeathTestStyle(const char* style) : _previous(GTEST_FLAG_GET(death_test_style))
+  {
+    GTEST_FLAG_SET(death_test_style, style);
+  }
+  ~ScopedDeathTestStyle() { GTEST_FLAG_SET(death_test_style, _previous); }
+
+  ScopedDeathTestStyle(const ScopedDeathTestStyle&)            = delete;
+  ScopedDeathTestStyle& operator=(const ScopedDeathTestStyle&) = delete;
+
+ private:
+  std::string _previous;
+};
+
 enum class TestBufferType {
   Host,
   RMM,
@@ -505,7 +522,7 @@ void cancelWhileProgressThreadCompletesRequest()
 
 TEST(RequestCancellationTest, CancelWhileProgressThreadCompletesRequest)
 {
-  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  ScopedDeathTestStyle deathTestStyle{"threadsafe"};
   EXPECT_EXIT(
     {
       alarm(20);  // A deadlock terminates the child with SIGALRM.
@@ -568,7 +585,7 @@ void cancelingSizeWhileCanceledRequestCompletes()
 // mutex, as `Request::setStatus()` takes them in the opposite order.
 TEST(InflightRequestsTest, CancelingSizeWhileCanceledRequestCompletes)
 {
-  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  ScopedDeathTestStyle deathTestStyle{"threadsafe"};
   EXPECT_EXIT(
     {
       alarm(20);  // A deadlock terminates the child with SIGALRM.
