@@ -1186,6 +1186,10 @@ cdef class UCXBufferRequests:
     @property
     def all_completed(self) -> bool:
         if self._completed is False:
+            # A request that completed with an error, e.g., cancelled, before posting all
+            # frames is never filled.
+            if self.completed:
+                return True
             if self._ucxx_request_tag_multi.get()._isFilled is False:
                 return False
 
