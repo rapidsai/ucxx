@@ -239,10 +239,13 @@ void Request::process()
 void Request::setStatus(ucs_status_t status)
 {
   void* ucpRequest = nullptr;
+  // Declared before the lock, so that if it holds the last reference to this request,
+  // the request is destroyed only after `_mutex` is released.
+  std::shared_ptr<Request> requestPtr{nullptr};
   {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
 
-    auto requestPtr = std::static_pointer_cast<Request>(shared_from_this());
+    requestPtr = std::static_pointer_cast<Request>(shared_from_this());
     if (_endpoint != nullptr) {
       _endpoint->removeInflightRequest(requestPtr);
     }
