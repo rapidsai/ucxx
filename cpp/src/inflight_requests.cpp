@@ -118,10 +118,13 @@ TrackedRequests InflightRequests::release()
 
 size_t InflightRequests::getCancelingSize()
 {
-  decltype(_canceling) canceling;
+  std::vector<std::shared_ptr<Request>> canceling;
   {
     std::lock_guard<std::mutex> lock(_mutex);
-    canceling = _canceling;
+    if (_canceling.empty()) {
+      return 0;
+    }
+    canceling.assign(_canceling.begin(), _canceling.end());
   }
 
   // Query request status without holding `_mutex`, see `cancelAll()`.
