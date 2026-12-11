@@ -213,6 +213,18 @@ class RequestTagMulti : public Request {
    */
   void recvCallback(ucs_status_t status);
 
+  /**
+   * @brief Cancel the request.
+   *
+   * Cancel all child requests posted so far. May be called from any thread. The request
+   * then completes, usually with `UCS_ERR_CANCELED`.
+   *
+   * A receive cancelled before any header arrived doesn't affect later messages on its
+   * tag. Once a header has arrived, cancelling can't return that message to the tag: the
+   * receives posted for it, including any posted concurrently with `cancel()`, still
+   * consume its remaining headers and frames, while a frame receive cancelled before its
+   * frame arrived leaves that frame to be matched by a later receive on the same tag.
+   */
   void cancel() override;
 };
 
