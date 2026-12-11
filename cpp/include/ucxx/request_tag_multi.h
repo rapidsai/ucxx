@@ -155,8 +155,9 @@ class RequestTagMulti : public Request {
    * @brief Complete a receive request with an error.
    *
    * Cancel all posted child requests and complete the request with `status`, unless it
-   * has already completed. Entries in `_bufferRequests` whose request was never posted
-   * are removed.
+   * has already completed. Entries in `_bufferRequests` without a request are removed:
+   * those whose submission threw, and those posted but not stored yet by the submitting
+   * thread, which have already completed.
    *
    * @param[in] status the error status to complete the request with.
    */

@@ -381,7 +381,10 @@ void RequestTagMulti::completeRecvWithError(ucs_status_t status)
     if (_status != UCS_INPROGRESS) {
       return;
     }
-    // Drop entries whose request submission threw, so all children exposed are valid.
+    // Drop entries without a request, so all children exposed are valid. Either their
+    // submission threw, or they were posted but the submitting thread hasn't stored the
+    // request yet: such a child has already completed, e.g., the first header received
+    // on the progress thread before the caller of `recvHeader()` stored it.
     _bufferRequests.erase(
       std::remove_if(_bufferRequests.begin(),
                      _bufferRequests.end(),
