@@ -68,8 +68,16 @@ class RequestTagMulti : public Request {
     UCS_OK};  ///< Shortcut to the final status, a.k.a. the first error to occur
 
  public:
-  std::vector<BufferRequestPtr> _bufferRequests{};  ///< Container of all requests posted
-  bool _isFilled{false};                            ///< Whether the all requests have been posted
+  /**
+   * @brief Container of all requests posted.
+   *
+   * Guarded by `_mutex` while the request is in progress. A receive request modifies it
+   * holding `_mutex` as headers arrive, so other threads must hold `_mutex` to read it
+   * until the request completes. A send request fills it before it is returned. It
+   * doesn't change after the request completes and may then be read without the lock.
+   */
+  std::vector<BufferRequestPtr> _bufferRequests{};
+  bool _isFilled{false};  ///< Whether the all requests have been posted
 
  private:
   RequestTagMulti()                                  = delete;
