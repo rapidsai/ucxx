@@ -59,6 +59,15 @@ RequestEndpointClose::RequestEndpointClose(std::shared_ptr<Endpoint> endpoint,
   }
 }
 
+void RequestEndpointClose::cancel()
+{
+  ucxx_trace_req_f(_ownerString.c_str(),
+                   this,
+                   nullptr,
+                   _operationName.c_str(),
+                   "endpoint close requests cannot be canceled, ignoring");
+}
+
 void RequestEndpointClose::endpointCloseCallback(void* request, ucs_status_t status, void* arg)
 {
   Request* req = reinterpret_cast<Request*>(arg);
@@ -74,6 +83,7 @@ void RequestEndpointClose::request()
   ucp_request_param_t param = {
     .op_attr_mask = UCP_OP_ATTR_FIELD_CALLBACK | UCP_OP_ATTR_FIELD_USER_DATA, .user_data = this};
   if (std::get<data::EndpointClose>(_requestData)._force) {
+    param.op_attr_mask |= UCP_OP_ATTR_FIELD_FLAGS;
     param.flags = UCP_EP_CLOSE_FLAG_FORCE;
   }
   param.cb.send = endpointCloseCallback;

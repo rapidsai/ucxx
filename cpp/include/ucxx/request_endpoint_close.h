@@ -61,6 +61,16 @@ class RequestEndpointClose : public Request {
   friend class detail::ConstructorFactory;
 
   /**
+   * @brief Endpoint close requests cannot be canceled, this is a no-op.
+   *
+   * UCP does not cancel a submitted `ucp_ep_close_nbx()`, and canceling the request before
+   * its delayed submission would leave the endpoint marked as closing without ever closing
+   * the UCP endpoint. Thus the close is always submitted and completes normally, including
+   * when the endpoint cancels its inflight requests.
+   */
+  void cancel() override;
+
+  /**
    * @brief Create and submit an endpoint close request.
    *
    * This is the method that should be called to actually submit an endpoint close request.
