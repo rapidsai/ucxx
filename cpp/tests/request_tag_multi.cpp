@@ -242,6 +242,28 @@ TEST_F(RequestTagMultiTest, CancelBeforeHeaderCompletesThroughSetStatus)
   EXPECT_EQ(_ep->cancelInflightRequests(), 0u);
 }
 
+// `recvCallback()` runs only for a posted header receive, whose entry is in
+// `_bufferRequests`. If the container were empty, it posted a new header receive instead
+// of failing.
+TEST_F(RequestTagMultiTest, RecvCallbackWithoutHeaderFails)
+{
+  auto recv = recvMulti();
+  ASSERT_EQ(recv->_bufferRequests.size(), 1u);
+  auto header = recv->_bufferRequests.front()->request;
+  recv->_bufferRequests.clear();
+
+  recv->recvCallback(UCS_OK);
+
+  EXPECT_TRUE(recv->isCompleted());
+  EXPECT_EQ(recv->getStatus(), UCS_ERR_IO_ERROR);
+  EXPECT_TRUE(recv->_bufferRequests.empty());
+
+  // The request no longer tracks the original header receive, cancel it directly.
+  recv->cancel();
+  header->cancel();
+  EXPECT_TRUE(waitCompleted(header));
+}
+
 // A send with no frames posted nothing and never completed.
 TEST_F(RequestTagMultiTest, SendEmptyFrameListThrows)
 {

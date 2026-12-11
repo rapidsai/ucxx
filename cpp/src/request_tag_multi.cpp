@@ -320,42 +320,44 @@ void RequestTagMulti::recvCallback(ucs_status_t status)
                      tagPair.first,
                      tagPair.second);
 
+    // This only runs as the callback of a posted header receive, whose entry is the last
+    // one in `_bufferRequests`. Fail rather than read an empty container.
     if (_bufferRequests.empty()) {
+      throw std::logic_error("recvCallback() called without a posted header receive");
+    }
+
+    if (status == UCS_OK) {
+      ucxx_trace_req_f(_ownerString.c_str(),
+                       this,
+                       _request,
+                       _operationName.c_str(),
+                       "recvCallback header received, tag: 0x%lx, tagMask: "
+                       "0x%lx",
+                       tagPair.first,
+                       tagPair.second);
+    } else {
+      ucxx_trace_req_f(_ownerString.c_str(),
+                       this,
+                       _request,
+                       _operationName.c_str(),
+                       "recvCallback failed receiving header with status %d (%s), "
+                       "tag: 0x%lx, "
+                       "tagMask: 0x%lx",
+                       status,
+                       ucs_status_string(status),
+                       tagPair.first,
+                       tagPair.second);
+
+      completeRecvWithError(status);
+      return;
+    }
+
+    auto header = Header(*_bufferRequests.back()->stringBuffer);
+
+    if (header.next) {
       recvHeader();
     } else {
-      if (status == UCS_OK) {
-        ucxx_trace_req_f(_ownerString.c_str(),
-                         this,
-                         _request,
-                         _operationName.c_str(),
-                         "recvCallback header received, tag: 0x%lx, tagMask: "
-                         "0x%lx",
-                         tagPair.first,
-                         tagPair.second);
-      } else {
-        ucxx_trace_req_f(_ownerString.c_str(),
-                         this,
-                         _request,
-                         _operationName.c_str(),
-                         "recvCallback failed receiving header with status %d (%s), "
-                         "tag: 0x%lx, "
-                         "tagMask: 0x%lx",
-                         status,
-                         ucs_status_string(status),
-                         tagPair.first,
-                         tagPair.second);
-
-        completeRecvWithError(status);
-        return;
-      }
-
-      auto header = Header(*_bufferRequests.back()->stringBuffer);
-
-      if (header.next) {
-        recvHeader();
-      } else {
-        recvFrames();
-      }
+      recvFrames();
     }
   } catch (const std::bad_alloc& e) {
     ucxx_error("ucxx::RequestTagMulti: %p, failed to receive frames: %s", this, e.what());

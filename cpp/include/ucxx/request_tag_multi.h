@@ -194,19 +194,19 @@ class RequestTagMulti : public Request {
   /**
    * @brief Callback to submit request to receive new header or frames.
    *
-   * When a receive multi-transfer tag request is created or has received a new header, this
-   * callback must be executed to ensure the next request to receive is submitted.
+   * This is the callback of each header receive posted by a receive multi-transfer tag
+   * request. When it has received a new header, this callback submits the next request to
+   * receive.
    *
-   * If no requests for the present `ucxx::RequestTagMulti` transfer have been posted yet,
-   * create one receiving a message with header. If the previous received request is header
-   * containing the `next` flag set, then the next request is another header. Otherwise, the
-   * next incoming message(s) is(are) frame(s).
+   * If the header received has the `next` flag set, then the next request is another
+   * header. Otherwise, the next incoming message(s) is(are) frame(s).
    *
    * When called, the callback receives a single argument, the status of the current request.
    *
    * This runs as a UCP completion callback and never throws: a failed header receive or
    * any error while handling the received header(s), such as a malformed header or a frame
-   * that cannot be allocated, completes the request with an error status instead.
+   * that cannot be allocated, completes the request with an error status instead. So does
+   * a call without a posted header receive, which doesn't post a new one.
    *
    * @param[in] status the status of the request being completed.
    */
