@@ -448,6 +448,8 @@ TEST(RequestCancellationTest, CancelScheduledWhileStoppingProgressThread)
 
 // Cancel a tag receive from the main thread while the progress thread, holding the UCP
 // worker lock inside a completion callback, is about to complete that same receive.
+// This exercises the race only if one progress call delivers both messages sent below, as
+// TCP does here; otherwise the test passes without exercising it.
 void cancelWhileProgressThreadCompletesRequest()
 {
   // TCP delivers both messages sent below from the socket buffer in a single progress call.
