@@ -655,7 +655,19 @@ void Worker::scheduleRequestCancel(TrackedRequests trackedRequests)
   // Wake up a blocking progress thread so it runs the scheduled cancelation.
   if (isProgressThreadRunning() && !_progressThreadPollingMode.load(std::memory_order_acquire) &&
       std::this_thread::get_id() != getProgressThreadId()) {
-    signal();
+    // Reachable from destructors through `Request::cancel()`, so don't throw. Without the
+    // wakeup the cancelation runs when the progress thread wakes up for other reasons.
+    try {
+      signal();
+    } catch (const std::exception& e) {
+      ucxx_error(
+        "ucxx::Worker::%s, Worker: %p, UCP handle: %p, failed to wake up the progress "
+        "thread: %s",
+        __func__,
+        this,
+        _handle,
+        e.what());
+    }
   }
 }
 
