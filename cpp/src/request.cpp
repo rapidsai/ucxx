@@ -127,6 +127,15 @@ bool Request::scheduleCancelOnProgressThread(std::unique_lock<std::recursive_mut
   TrackedRequests trackedRequests{};
   trackedRequests.inflight.push_back(std::static_pointer_cast<Request>(shared_from_this()));
   _worker->scheduleRequestCancel(std::move(trackedRequests));
+  // If the progress thread stopped after the check above, including the cancelation of
+  // scheduled requests in `Worker::stopProgressThreadNoWarn()`, the request may have been
+  // scheduled after that and would not be canceled until the next `progress()` call.
+  // `stopProgressThreadNoWarn()` clears the running flag before canceling, and both
+  // scheduling and canceling take the worker's in-flight requests mutex, so either that
+  // cancelation saw the request or the flag is already cleared here: cancel inline then.
+  if (!_worker->isProgressThreadRunning()) {
+    _worker->cancelInflightRequests();
+  }
   return true;
 }
 
