@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -115,6 +116,27 @@ class Request : public Component {
    * @param[in] status the status of the request to be set.
    */
   void setStatus(ucs_status_t status);
+
+  /**
+   * @brief Schedule cancelation on the progress thread when it must not run inline.
+   *
+   * UCP completion callbacks run on the progress thread with the UCP worker lock held and
+   * then take `_mutex`, therefore a UCP request must not be canceled or freed from another
+   * thread while `_mutex` is held. If the request was submitted to UCP, a progress thread
+   * is running and the caller is not that thread, release `lock` (which must hold `_mutex`)
+   * and schedule the request to be canceled by the progress thread via
+   * `Worker::scheduleRequestCancel()`.
+   *
+   * `_mutex` is recursive and releasing `lock` releases only one level of it, therefore
+   * the caller must hold `_mutex` exactly once, through `lock`: an override of `cancel()`
+   * that holds `_mutex` must release it before calling `Request::cancel()`. This is not
+   * required on the progress thread, where cancelation is never scheduled.
+   *
+   * @param[in] lock the lock holding `_mutex`, released if cancelation is scheduled.
+   *
+   * @returns `true` if cancelation was scheduled and `lock` was released, `false` otherwise.
+   */
+  bool scheduleCancelOnProgressThread(std::unique_lock<std::recursive_mutex>* lock);
 
  public:
   Request()                          = delete;

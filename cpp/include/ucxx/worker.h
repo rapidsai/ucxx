@@ -649,7 +649,8 @@ class Worker : public Component {
   /**
    * @brief Stop the progress thread.
    *
-   * Stop the progress thread.
+   * Stop the progress thread. Requests scheduled to be canceled by the progress thread
+   * that it did not cancel before stopping are canceled on the calling thread.
    *
    * May be called by the user at any time, and also called during destructor if the
    * worker thread was ever started.
