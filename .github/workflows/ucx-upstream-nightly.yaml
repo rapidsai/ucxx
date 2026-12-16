@@ -1,0 +1,106 @@
+name: Nightly UCXX Upstream Pipeline
+run-name: "Nightly UCXX Upstream Pipeline (${{ inputs.branch || 'ucx-upstream-nightly' }})"
+
+# Builds and tests the UCXX tree maintained in openucx/ucx (bindings/ucxx)
+# through the CI of the ucx-upstream-nightly branch of this repository, which
+# fetches that tree (see ci/README.md there). Nothing is published: the tests
+# use the artifacts of the build run.
+#
+# This file is here only because GitHub runs 'schedule' triggers solely from
+# the default branch: the nightly branch cannot schedule itself. Everything
+# else, including the version the nightly targets, is on that branch, so this
+# file does not need to change when it moves.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to build/test."
+        required: false
+        default: "ucx-upstream-nightly"
+        type: string
+      run_tests:
+        description: "Whether to run tests"
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    - cron: "0 5 * * *" # 5am UTC / 1am EST, with the RAPIDS nightly pipeline
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.branch || 'ucx-upstream-nightly' }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  get-run-info:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      payload: ${{ steps.get-payload.outputs.payload }}
+    steps:
+      - name: Get Run Info
+        id: get-payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch || 'ucx-upstream-nightly' }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # The build and the test runs get the same date and SHA: the tests
+          # find the artifacts of the build by them, and the nightly branch
+          # selects the openucx/ucx commit by the date.
+          DATE=$(date -u +%F)
+          SHA=$(gh api -q '.commit.sha' "repos/${REPO}/branches/${BRANCH}")
+          export BRANCH DATE SHA
+          PAYLOAD=$(jq -nc '{"branch": env.BRANCH, "date": env.DATE, "sha": env.SHA}')
+          echo "payload=${PAYLOAD}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "## \`${BRANCH}\` Nightly Run"
+            echo ""
+            echo "\`\`\`json"
+            jq -n 'env.PAYLOAD|fromjson'
+            echo "\`\`\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+  build:
+    needs: [get-run-info]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # No 'github_user': the action finds the run it dispatched among the new
+      # workflow_dispatch runs of the branch, and a filter on the account of
+      # the GITHUB_TOKEN would only add a way to miss it.
+      - uses: rapidsai/shared-actions/trigger-workflow-and-wait@main
+        with:
+          owner: ${{ github.repository_owner }}
+          repo: ${{ github.event.repository.name }}
+          github_token: ${{ github.token }}
+          workflow_file_name: build.yaml
+          ref: ${{ fromJSON(needs.get-run-info.outputs.payload).branch }}
+          wait_interval: 120
+          client_payload: ${{ needs.get-run-info.outputs.payload }}
+          propagate_failure: true
+          trigger_workflow: true
+          wait_workflow: true
+  tests:
+    needs: [get-run-info, build]
+    if: ${{ needs.build.result == 'success' && !cancelled() && (github.event_name == 'schedule' || inputs.run_tests) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: rapidsai/shared-actions/trigger-workflow-and-wait@main
+        with:
+          owner: ${{ github.repository_owner }}
+          repo: ${{ github.event.repository.name }}
+          github_token: ${{ github.token }}
+          workflow_file_name: test.yaml
+          ref: ${{ fromJSON(needs.get-run-info.outputs.payload).branch }}
+          wait_interval: 120
+          client_payload: ${{ needs.get-run-info.outputs.payload }}
+          propagate_failure: true
+          trigger_workflow: true
+          wait_workflow: true
