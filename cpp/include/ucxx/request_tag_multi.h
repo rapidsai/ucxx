@@ -68,8 +68,16 @@ class RequestTagMulti : public Request {
     UCS_OK};  ///< Shortcut to the final status, a.k.a. the first error to occur
 
  public:
-  std::vector<BufferRequestPtr> _bufferRequests{};  ///< Container of all requests posted
-  bool _isFilled{false};                            ///< Whether the all requests have been posted
+  /**
+   * @brief Container of all requests posted.
+   *
+   * Guarded by `_mutex` while the request is in progress. A receive request modifies it
+   * holding `_mutex` as headers arrive, so other threads must hold `_mutex` to read it
+   * until the request completes. A send request fills it before it is returned. It
+   * doesn't change after the request completes and may then be read without the lock.
+   */
+  std::vector<BufferRequestPtr> _bufferRequests{};
+  bool _isFilled{false};  ///< Whether the all requests have been posted
 
  private:
   RequestTagMulti()                                  = delete;
@@ -143,6 +151,18 @@ class RequestTagMulti : public Request {
    */
   void send();
 
+  /**
+   * @brief Complete a receive request with an error.
+   *
+   * Cancel all posted child requests and complete the request with `status`, unless it
+   * has already completed. Entries in `_bufferRequests` without a request are removed:
+   * those whose submission threw, and those posted but not stored yet by the submitting
+   * thread, which have already completed.
+   *
+   * @param[in] status the error status to complete the request with.
+   */
+  void completeRecvWithError(ucs_status_t status);
+
  public:
   // Allow internal construction without exposing factory functions.
   friend class detail::ConstructorFactory;
@@ -175,21 +195,36 @@ class RequestTagMulti : public Request {
   /**
    * @brief Callback to submit request to receive new header or frames.
    *
-   * When a receive multi-transfer tag request is created or has received a new header, this
-   * callback must be executed to ensure the next request to receive is submitted.
+   * This is the callback of each header receive posted by a receive multi-transfer tag
+   * request. When it has received a new header, this callback submits the next request to
+   * receive.
    *
-   * If no requests for the present `ucxx::RequestTagMulti` transfer have been posted yet,
-   * create one receiving a message with header. If the previous received request is header
-   * containing the `next` flag set, then the next request is another header. Otherwise, the
-   * next incoming message(s) is(are) frame(s).
+   * If the header received has the `next` flag set, then the next request is another
+   * header. Otherwise, the next incoming message(s) is(are) frame(s).
    *
    * When called, the callback receives a single argument, the status of the current request.
    *
+   * This runs as a UCP completion callback and never throws: a failed header receive or
+   * any error while handling the received header(s), such as a malformed header or a frame
+   * that cannot be allocated, completes the request with an error status instead. So does
+   * a call without a posted header receive, which doesn't post a new one.
+   *
    * @param[in] status the status of the request being completed.
-   * @throws std::runtime_error if called by a send request.
    */
   void recvCallback(ucs_status_t status);
 
+  /**
+   * @brief Cancel the request.
+   *
+   * Cancel all child requests posted so far. May be called from any thread. The request
+   * then completes, usually with `UCS_ERR_CANCELED`.
+   *
+   * A receive cancelled before any header arrived doesn't affect later messages on its
+   * tag. Once a header has arrived, cancelling can't return that message to the tag: the
+   * receives posted for it, including any posted concurrently with `cancel()`, still
+   * consume its remaining headers and frames, while a frame receive cancelled before its
+   * frame arrived leaves that frame to be matched by a later receive on the same tag.
+   */
   void cancel() override;
 };
 

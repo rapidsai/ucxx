@@ -1186,6 +1186,10 @@ cdef class UCXBufferRequests:
     @property
     def all_completed(self) -> bool:
         if self._completed is False:
+            # A request that completed with an error, e.g., cancelled, before posting all
+            # frames is never filled.
+            if self.completed:
+                return True
             if self._ucxx_request_tag_multi.get()._isFilled is False:
                 return False
 
@@ -1234,6 +1238,11 @@ cdef class UCXBufferRequests:
     def check_error(self) -> None:
         with nogil:
             self._ucxx_request_tag_multi.get().checkError()
+
+    def cancel(self) -> None:
+        """Cancel all posted requests, e.g., a receive that is no longer awaited."""
+        with nogil:
+            self._ucxx_request_tag_multi.get().cancel()
 
     async def wait_yield(self) -> None:
         while True:
