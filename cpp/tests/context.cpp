@@ -15,7 +15,12 @@ namespace {
 
 static std::vector<std::string> TlsConfig{"^tcp", "^tcp,sm", "tcp", "tcp,sm", "all"};
 
+// "tcp,cuda_ipc" names a CUDA transport but leaves the CUDA memory type undetected.
+static std::vector<std::string> CudaSupportTlsConfig{"all", "^cuda_ipc", "tcp", "tcp,cuda_ipc"};
+
 class ContextTestCustomConfig : public testing::TestWithParam<std::string> {};
+
+class ContextTestCudaSupport : public testing::TestWithParam<std::string> {};
 
 TEST(ContextTest, HandleIsValid)
 {
@@ -70,6 +75,36 @@ TEST(ContextTest, Info)
   ASSERT_GT(context->getInfo().size(), 0u);
 }
 
+TEST(ContextTest, MtWorkersShared)
+{
+  ucp_lib_attr_t libAttr = {.field_mask = UCP_LIB_ATTR_FIELD_MAX_THREAD_LEVEL};
+  ASSERT_EQ(ucp_lib_query(&libAttr), UCS_OK);
+  if (libAttr.max_thread_level < UCS_THREAD_MODE_MULTI) {
+    GTEST_SKIP() << "UCX was built without multi-thread support";
+  }
+
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
+
+  ucp_context_attr_t attr = {.field_mask = UCP_ATTR_FIELD_THREAD_MODE};
+  ASSERT_EQ(ucp_context_query(context->getHandle(), &attr), UCS_OK);
+  ASSERT_EQ(attr.thread_mode, UCS_THREAD_MODE_MULTI);
+}
+
+TEST_P(ContextTestCudaSupport, MatchesCudaMemoryType)
+{
+  auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags)
+                   .configMap({{"TLS", GetParam()}})
+                   .build();
+
+  ucp_context_attr_t attr = {.field_mask = UCP_ATTR_FIELD_MEMORY_TYPES};
+  ASSERT_EQ(ucp_context_query(context->getHandle(), &attr), UCS_OK);
+  if (!(attr.memory_types & UCS_BIT(UCS_MEMORY_TYPE_CUDA))) {
+    ASSERT_FALSE(context->hasCudaSupport());
+  } else if (GetParam() == "all" || GetParam() == "^cuda_ipc") {
+    ASSERT_TRUE(context->hasCudaSupport());
+  }
+}
+
 TEST(ContextTest, CreateWorker)
 {
   auto context = ucxx::contextBuilder(ucxx::Context::defaultFeatureFlags).build();
@@ -82,5 +117,7 @@ TEST(ContextTest, CreateWorker)
 }
 
 INSTANTIATE_TEST_SUITE_P(TLS, ContextTestCustomConfig, testing::ValuesIn(TlsConfig));
+
+INSTANTIATE_TEST_SUITE_P(TLS, ContextTestCudaSupport, testing::ValuesIn(CudaSupportTlsConfig));
 
 }  // namespace

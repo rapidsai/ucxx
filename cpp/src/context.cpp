@@ -25,14 +25,18 @@ Context::Context(const ConfigMap ucxConfig, const uint64_t featureFlags)
   parseLogLevel();
 
   // UCP
-  ucp_params_t params = {.field_mask = UCP_PARAM_FIELD_FEATURES, .features = featureFlags};
+  // Workers of one context may be progressed from different threads, which requires
+  // `mt_workers_shared` to protect context-wide state such as the registration cache.
+  ucp_params_t params = {.field_mask = UCP_PARAM_FIELD_FEATURES | UCP_PARAM_FIELD_MT_WORKERS_SHARED,
+                         .features   = featureFlags,
+                         .mt_workers_shared = 1};
 
   utils::ucsErrorThrow(ucp_init(&params, _config.getHandle(), &_handle));
   ucxx_trace("ucxx::Context created: %p, UCP handle: %p", this, _handle);
 
   ucp_context_attr_t attr = {.field_mask = UCP_ATTR_FIELD_MEMORY_TYPES};
   ucp_context_query(_handle, &attr);
-  _cudaSupport = (attr.memory_types & UCS_MEMORY_TYPE_CUDA) == UCS_MEMORY_TYPE_CUDA;
+  _cudaSupport = (attr.memory_types & UCS_BIT(UCS_MEMORY_TYPE_CUDA)) != 0;
 
   // UCX supports CUDA if TLS is "all", or one of {"cuda",
   // "cuda_copy", "cuda_ipc"} is in the active transports.
