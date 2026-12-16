@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+import multiprocessing as mp
 from queue import Empty, Queue
 
 import pytest
@@ -15,8 +16,12 @@ from ucxx._lib.libucxx import (
     UCXMessageTruncatedError,
 )
 from ucxx._lib_async.endpoint import Endpoint
-from ucxx._lib_async.utils_test import wait_listener_client_handlers
+from ucxx._lib_async.utils import get_event_loop
+from ucxx._lib_async.utils_test import compute_timeouts, wait_listener_client_handlers
+from ucxx.testing import run_in_subprocess_with_cuda_context, terminate_process
 from ucxx.types import Tag
+
+mp = mp.get_context("spawn")
 
 
 class _MatchedProbe:
@@ -317,3 +322,51 @@ async def test_cancel(transfer_api):
         await client_node(listener.port)
     await wait_listener_client_handlers(listener)
     listener.close()
+
+
+def _close_callback_aborts_endpoint(timeout):
+    callback_called = [False]
+    callback_registered = asyncio.Event()
+
+    async def run():
+        async def server_node(ep):
+            def _abort_endpoint():
+                # Calls back into the endpoint from within its close callback.
+                ep.abort()
+                callback_called[0] = True
+
+            ep.set_close_callback(_abort_endpoint)
+            callback_registered.set()
+            while callback_called[0] is False:
+                await asyncio.sleep(0.01)
+
+        listener = ucxx.create_listener(server_node)
+        ep = await ucxx.create_endpoint(ucxx.get_address(), listener.port)
+        await callback_registered.wait()
+        await ep.close()
+        await wait_listener_client_handlers(listener)
+        listener.close()
+
+    loop = get_event_loop()
+    try:
+        loop.run_until_complete(asyncio.wait_for(run(), timeout=timeout))
+        assert callback_called[0] is True
+    finally:
+        ucxx.stop_notifier_thread()
+        loop.close()
+
+
+def test_close_callback_aborts_endpoint(pytestconfig):
+    """A close callback calling ``ep.abort()`` must not deadlock.
+
+    Runs in a subprocess, a deadlock would otherwise hang the test session.
+    """
+    async_timeout, join_timeout = compute_timeouts(pytestconfig)
+    error_queue = mp.Queue()
+    p = mp.Process(
+        target=run_in_subprocess_with_cuda_context,
+        args=(_close_callback_aborts_endpoint, error_queue, async_timeout),
+    )
+    p.start()
+    p.join(timeout=join_timeout)
+    terminate_process(p, error_queue=error_queue)
