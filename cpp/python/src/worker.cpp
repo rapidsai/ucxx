@@ -14,6 +14,7 @@
 #include <ucxx/internal/request_am.h>
 #include <ucxx/python/constructors.h>
 #include <ucxx/python/future.h>
+#include <ucxx/python/python_object.h>
 #include <ucxx/python/worker.h>
 #include <ucxx/request_tag.h>
 #include <ucxx/utils/python.h>
@@ -94,17 +95,40 @@ void Worker::populateFuturesPool()
   }
 
   decltype(_futuresPool) newFuturesPool;
+  std::shared_ptr<void> asyncioEventLoop{nullptr};
   {
     GilState gil;
-    for (size_t i = 0; i < futuresNeeded; ++i) {
-      newFuturesPool.emplace(createFuture(_notifier));
+    try {
+      for (size_t i = 0; i < futuresNeeded; ++i) {
+        newFuturesPool.emplace(createFuture(_notifier));
+      }
+    } catch (const std::runtime_error& e) {
+      // No event loop on this thread, e.g., on the progress thread.
+      ucxx_debug("ucxx::python::Worker::%s, could not create future: %s", __func__, e.what());
+    }
+
+    if (!newFuturesPool.empty()) {
+      PyObject* loop = PyObject_CallMethod(
+        static_cast<PyObject*>(newFuturesPool.front()->getHandle()), "get_loop", nullptr);
+      if (loop == nullptr) {
+        PyErr_Clear();
+      } else {
+        asyncioEventLoop = createPythonObjectReference(loop);
+        Py_DECREF(loop);
+      }
     }
   }
 
-  std::lock_guard<std::mutex> lock(_futuresPoolMutex);
-  while (_futuresPool.size() < maxPoolSize && !newFuturesPool.empty()) {
-    _futuresPool.emplace(std::move(newFuturesPool.front()));
-    newFuturesPool.pop();
+  {
+    std::lock_guard<std::mutex> lock(_futuresPoolMutex);
+    if (asyncioEventLoop != nullptr) {
+      // Release the previous loop after the mutex, releasing takes the GIL.
+      std::swap(_asyncioEventLoop, asyncioEventLoop);
+    }
+    while (_futuresPool.size() < maxPoolSize && !newFuturesPool.empty()) {
+      _futuresPool.emplace(std::move(newFuturesPool.front()));
+      newFuturesPool.pop();
+    }
   }
 }
 
@@ -152,8 +176,16 @@ std::shared_ptr<::ucxx::Future> Worker::getFuture()
     ret = popFuture();
   }
   if (ret == nullptr) {
+    // No event loop on this thread, use the one of the pooled futures.
+    std::shared_ptr<void> asyncioEventLoop{nullptr};
+    {
+      std::lock_guard<std::mutex> lock(_futuresPoolMutex);
+      asyncioEventLoop = _asyncioEventLoop;
+    }
     GilState gil;
-    ret = createFuture(_notifier);
+    ret = asyncioEventLoop == nullptr
+            ? createFuture(_notifier)
+            : createFutureWithEventLoop(static_cast<PyObject*>(asyncioEventLoop.get()), _notifier);
   }
 
   ucxx_trace_req("getFuture: %p %p", ret.get(), ret->getHandle());

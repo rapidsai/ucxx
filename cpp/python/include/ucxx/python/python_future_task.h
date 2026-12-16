@@ -64,8 +64,11 @@ struct PythonFutureTask {
     }
 
     PyGILState_STATE state = PyGILState_Ensure();
-    ucxx::python::future_set_result_with_event_loop(
-      _asyncioEventLoop, _handle, _pythonConvert(result));
+    PyObject* value        = _pythonConvert(result);
+    // Release the new references to the converted result and the `call_soon_threadsafe()`
+    // handle, the scheduled callback keeps its own reference to the result.
+    Py_XDECREF(ucxx::python::future_set_result_with_event_loop(_asyncioEventLoop, _handle, value));
+    Py_XDECREF(value);
     PyGILState_Release(state);
   }
 
@@ -85,8 +88,9 @@ struct PythonFutureTask {
     }
 
     PyGILState_STATE state = PyGILState_Ensure();
-    ucxx::python::future_set_exception_with_event_loop(
-      _asyncioEventLoop, _handle, pythonException, message.c_str());
+    // Release the new reference to the `call_soon_threadsafe()` handle.
+    Py_XDECREF(ucxx::python::future_set_exception_with_event_loop(
+      _asyncioEventLoop, _handle, pythonException, message.c_str()));
     PyGILState_Release(state);
   }
 
@@ -165,6 +169,8 @@ struct PythonFutureTask {
           return r;
         } catch (std::exception& e) {
           this->setException(e);
+          // Propagate to the C++ future, the lambda can't return a value.
+          throw;
         }
       })}
   {

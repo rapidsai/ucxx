@@ -28,6 +28,9 @@ namespace python {
  */
 class Worker : public ::ucxx::Worker {
  private:
+  std::shared_ptr<void> _asyncioEventLoop{
+    nullptr};  ///< Event loop of the pooled futures, protected by `_futuresPoolMutex`
+
   /**
    * @brief Private constructor of `ucxx::python::Worker`.
    *
@@ -94,6 +97,10 @@ class Worker : public ::ucxx::Worker {
    * `ucxx::Request` is created. Currently the pool has a maximum size of 100 objects, and
    * will refill once it goes under 50, otherwise calling this functions results in a no-op.
    *
+   * Must be called from a thread with an asyncio event loop set, e.g., the notifier thread,
+   * the event loop of the futures created is stored for `getFuture()`. On a thread without
+   * an event loop no futures are created.
+   *
    * @throws std::runtime_error if object was created with `enableFuture=false`.
    */
   void populateFuturesPool() override;
@@ -114,7 +121,12 @@ class Worker : public ::ucxx::Worker {
    *
    * Get a Python future from the pool. If the pool is empty,
    * `ucxx::python::Worker::populateFuturesPool()` is called and a warning is raised, since
-   * that likely means the user is missing to call the aforementioned method regularly.
+   * that likely means the user is missing to call the aforementioned method regularly. If
+   * that creates no future either, e.g., when called from the progress thread, which has
+   * no asyncio event loop, the future is created with the event loop stored by the last
+   * `populateFuturesPool()` that created futures.
+   *
+   * @throws std::runtime_error if the Python future could not be created.
    *
    * @returns The `shared_ptr<ucxx::python::Future>` object
    */

@@ -1,5 +1,5 @@
 /**
- * SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES.
+ * SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #pragma once
@@ -13,6 +13,7 @@
 #include <memory>
 #include <queue>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <time.h>
 #include <unistd.h>
@@ -83,7 +84,11 @@ class ApplicationThread {
         // 10 ms
         std::future_status status = future.wait_for(std::chrono::duration<double>(0.01));
         if (status == std::future_status::ready) {
-          ucxx_warn("Task %llu ready", future.get());
+          try {
+            ucxx_warn("Task %llu ready", future.get());
+          } catch (const std::exception& e) {
+            ucxx_warn("Task failed: %s", e.what());
+          }
           it = processingPool->erase(it);
           continue;
         }
@@ -129,15 +134,18 @@ class Application {
 
   ~Application() { ucxx::python::PythonFutureTaskCollector::get().collect(); }
 
-  PyObject* submit(double duration = 1.0, size_t id = 0)
+  PyObject* submit(double duration = 1.0, size_t id = 0, bool fail = false)
   {
     ucxx_warn("Submitting task with id: %llu, duration: %f", id, duration);
     auto task = ucxx::python::PythonFutureTask<size_t>(
-      std::packaged_task<size_t()>([duration, id]() {
+      std::packaged_task<size_t()>([duration, id, fail]() {
         ucxx_warn("Task with id %llu sleeping for %f", id, duration);
         // Seems like _GLIBCXX_NO_SLEEP or _GLIBCXX_USE_NANOSLEEP is defined
         // std::this_thread::sleep_for(std::chrono::duration<double>(duration));
         ::usleep(size_t(duration * 1e6));
+        if (fail) {
+          throw std::runtime_error("Task with id " + std::to_string(id) + " failed");
+        }
         return id;
       }),
       PyLong_FromSize_t,

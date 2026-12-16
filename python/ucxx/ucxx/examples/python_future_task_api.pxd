@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2022-2023, NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
 # distutils: language = c++
@@ -16,5 +16,5 @@ cdef extern from "<ucxx/python/exception.h>" namespace "ucxx::python" nogil:
 cdef extern from "python_future_task.h" namespace "ucxx::python_future_task" nogil:
     cdef cppclass Application:
         Application(PyObject* asyncio_event_loop)
-        PyObject* submit(double duration, long long id)
+        PyObject* submit(double duration, long long id, bint fail)
         void* getFuture() except +raise_py_error
