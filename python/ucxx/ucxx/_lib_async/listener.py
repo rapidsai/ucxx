@@ -204,18 +204,35 @@ async def _listener_handler_coroutine(
         msg_tag = hash64bits("msg_tag", seed, endpoint.handle)
 
         try:
-            peer_info = await exchange_peer_info(
-                endpoint=endpoint,
-                msg_tag=msg_tag,
-                listener=True,
-                connect_timeout=connect_timeout,
-            )
-        except UCXMessageTruncatedError:
-            # A truncated message occurs if the remote endpoint closed before
-            # exchanging peer info, in that case we should raise the endpoint
-            # error instead.
-            endpoint.raise_on_error()
-            return
+            try:
+                peer_info = await exchange_peer_info(
+                    endpoint=endpoint,
+                    msg_tag=msg_tag,
+                    listener=True,
+                    connect_timeout=connect_timeout,
+                )
+            except UCXMessageTruncatedError:
+                # A truncated message occurs if the remote endpoint closed before
+                # exchanging peer info, in that case we should raise the endpoint
+                # error instead.
+                endpoint.raise_on_error()
+                # Without an endpoint error, close it here too, so that a failed
+                # exchange never leaves it open. The truncated receive completed, so
+                # there is nothing to cancel.
+                endpoint.close_blocking(period=10**10, max_attempts=1)
+                return
+        except BaseException:
+            # Close the endpoint now, cancelling a pending exchange that would
+            # otherwise write into its buffers after they are freed, see
+            # `ApplicationContext.create_endpoint()`.
+            #
+            # Note this blocks the event loop, also when the handler is cancelled
+            # (`asyncio.CancelledError`), stalling the handlers of other connections.
+            # It normally takes milliseconds, but if the progress thread does not
+            # service the close it may block for the timeouts of cancelling in-flight
+            # requests and of the close itself, tens of seconds in the worst case.
+            endpoint.close_blocking(period=10**10, max_attempts=1)
+            raise
         tags = {
             "msg_send": peer_info["msg_tag"],
             "msg_recv": msg_tag,

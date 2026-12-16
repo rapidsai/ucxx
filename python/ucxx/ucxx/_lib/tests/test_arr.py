@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
 import array
@@ -182,3 +182,55 @@ def test_Array_ndarray_contiguous(xp, shape, dtype, strides):
     assert arr2.c_contiguous == arr.flags.c_contiguous
     assert arr2.f_contiguous == arr.flags.f_contiguous
     assert arr2.contiguous == (arr.flags.c_contiguous or arr.flags.f_contiguous)
+
+
+class _ExplicitStridesInterface:
+    """Expose a NumPy array through `__cuda_array_interface__` with explicit strides.
+
+    `Array` keeps those strides as given, whereas NumPy normalizes the strides of
+    dimensions of size 1 that it exports through the buffer protocol.
+    """
+
+    def __init__(self, arr):
+        self.__cuda_array_interface__ = {
+            **arr.__array_interface__,
+            "strides": arr.strides,
+            "version": 3,
+        }
+
+
+size_one_dimension_views = {
+    "f-new-axis": lambda np: np.zeros((3, 4), order="F")[:, None, :],
+    "c-new-axis": lambda np: np.zeros((3, 4))[:, None, :],
+    "c-leading-new-axis": lambda np: np.zeros((3, 4))[None, :, :],
+    "f-trailing-new-axis": lambda np: np.zeros((3, 4), order="F")[:, :, None],
+    "column": lambda np: np.zeros(3)[:, None],
+    "c-sliced": lambda np: np.zeros((3, 4, 4))[:, 1:2, :],
+    "f-sliced": lambda np: np.zeros((4, 4, 3), order="F")[:, 1:2, :],
+    "strided": lambda np: np.zeros((3, 8))[:, None, ::2],
+}
+
+
+@pytest.mark.parametrize(
+    "view", size_one_dimension_views.values(), ids=size_one_dimension_views.keys()
+)
+def test_Array_contiguous_size_one_dimensions(view):
+    np = pytest.importorskip("numpy")
+    arr = view(np)
+    arr2 = Array(_ExplicitStridesInterface(arr))
+
+    assert arr2.strides == arr.strides
+    assert arr2.c_contiguous == arr.flags.c_contiguous
+    assert arr2.f_contiguous == arr.flags.f_contiguous
+    assert arr2.contiguous == (arr.flags.c_contiguous or arr.flags.f_contiguous)
+
+
+def test_Array_contiguous_cupy_size_one_dimension():
+    cupy = pytest.importorskip("cupy")
+    arr = cupy.zeros((3, 4), order="F")[:, None, :]
+    arr2 = Array(arr)
+
+    assert arr.flags.f_contiguous
+    assert arr2.strides == arr.__cuda_array_interface__["strides"]
+    assert arr2.f_contiguous
+    assert arr2.contiguous

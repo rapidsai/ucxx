@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
 # cython: language_level=3
@@ -253,7 +253,8 @@ cdef inline bint _c_contiguous(Py_ssize_t itemsize,
     if strides_mv is not None:
         s = itemsize
         for i from ndim > i >= 0 by 1:
-            if s != strides_mv[i]:
+            # The stride of a dimension of size 1 is never used, as in NumPy.
+            if shape_mv[i] != 1 and s != strides_mv[i]:
                 return False
             s *= shape_mv[i]
     return True
@@ -271,7 +272,8 @@ cdef inline bint _f_contiguous(Py_ssize_t itemsize,
     if strides_mv is not None:
         s = itemsize
         for i from 0 <= i < ndim by 1:
-            if s != strides_mv[i]:
+            # The stride of a dimension of size 1 is never used, as in NumPy.
+            if shape_mv[i] != 1 and s != strides_mv[i]:
                 return False
             s *= shape_mv[i]
     elif ndim > 1:
