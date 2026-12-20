@@ -565,6 +565,10 @@ void Worker::stopProgressThreadNoWarn()
   _progressThread.stop();
   _progressThreadRunning.store(false, std::memory_order_release);
   _progressThreadId.store(std::thread::id(), std::memory_order_release);
+
+  // Requests scheduled to be canceled after the progress thread's last `progress()` call
+  // would otherwise be canceled only on the next `progress()` call, cancel them now.
+  cancelInflightRequests();
 }
 
 void Worker::stopProgressThread()
@@ -659,13 +663,37 @@ void Worker::scheduleRequestCancel(TrackedRequests trackedRequests)
       trackedRequests.inflight.size() + trackedRequests.canceling.size());
     _inflightRequestsToCancel->merge(std::move(trackedRequests));
   }
+
+  // Wake up a blocking progress thread so it runs the scheduled cancelation.
+  if (isProgressThreadRunning() && !_progressThreadPollingMode.load(std::memory_order_acquire) &&
+      std::this_thread::get_id() != getProgressThreadId()) {
+    // Reachable from destructors through `Request::cancel()`, so don't throw. Without the
+    // wakeup the cancelation runs when the progress thread wakes up for other reasons.
+    try {
+      signal();
+    } catch (const std::exception& e) {
+      ucxx_error(
+        "ucxx::Worker::%s, Worker: %p, UCP handle: %p, failed to wake up the progress "
+        "thread: %s",
+        __func__,
+        this,
+        _handle,
+        e.what());
+    }
+  }
 }
 
 std::shared_ptr<Request> Worker::registerInflightRequest(std::shared_ptr<Request> request)
 {
-  if (!request->isCompleted()) {
+  // Insert before checking for completion: `Request::setStatus()` may remove the request
+  // concurrently, before it was inserted.
+  {
     std::lock_guard<std::mutex> lock(_inflightRequestsMutex);
     _inflightRequests->insert(request);
+  }
+  if (request->isCompleted()) {
+    std::lock_guard<std::mutex> lock(_inflightRequestsMutex);
+    _inflightRequests->remove(request);
   }
 
   return request;
